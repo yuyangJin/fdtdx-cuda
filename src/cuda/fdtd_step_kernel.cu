@@ -18,6 +18,7 @@ struct Header { int32_t nx, ny, nz; };
 constexpr int MAX_PROFILE_Z = 1024;
 __constant__ float c_a_profile[6 * MAX_PROFILE_Z];
 __constant__ float c_b_profile[6 * MAX_PROFILE_Z];
+__constant__ float c_inv_eps_values[256];
 
 __device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz) {
   return (i * ny + j) * nz + k;
@@ -69,9 +70,17 @@ __device__ __forceinline__ float read_inv_mu_profile(const float* inv_mu, int q)
 }
 
 template <bool UseZProfile>
+__device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, const unsigned char* material_id,
+                                                      int component, int q, int n) {
+  if constexpr (UseZProfile) return c_inv_eps_values[material_id[q]];
+  return inv_eps[component * n + q];
+}
+
+template <bool UseZProfile>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
-                                const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
+                                const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
+                                const float* __restrict__ sigma_e,
                                 float* __restrict__ E_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
@@ -107,15 +116,15 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHy + p1);
   float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHz + p3);
   float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHx + p5);
-  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = inv_eps[q];
+  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 0, q, n);
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = inv_eps[N+q];
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 1, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[N+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = inv_eps[2*N+q];
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 2, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[2*N+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
@@ -393,6 +402,9 @@ int main(int argc, char** argv) {
   }
   if (!f) { std::fprintf(stderr, "short input\n"); return 1; }
   std::vector<float> a_profile, b_profile;
+  std::vector<unsigned char> material_ids;
+  float material_values[256] = {};
+  int material_count = 0;
   if (z_profile) {
     if (nz > MAX_PROFILE_Z) {
       if (z_profile_explicit) {
@@ -435,6 +447,20 @@ int main(int argc, char** argv) {
       for (size_t q0 = 0; q0 < im.size(); ++q0) if (im[q0] != 1.0f) simple_profile = false;
       for (size_t q0 = 0; q0 < se.size(); ++q0) if (se[q0] != 0.0f) simple_profile = false;
       for (size_t q0 = 0; q0 < sh.size(); ++q0) if (sh[q0] != 0.0f) simple_profile = false;
+      material_ids.resize(n);
+      for (int q0 = 0; q0 < n; ++q0) {
+        float value = ie[q0];
+        int id = -1;
+        for (int candidate = 0; candidate < material_count; ++candidate)
+          if (material_values[candidate] == value) { id = candidate; break; }
+        if (id < 0) {
+          if (material_count >= 256) { simple_profile = false; break; }
+          id = material_count;
+          material_values[material_count++] = value;
+        }
+        material_ids[q0] = static_cast<unsigned char>(id);
+        if (ie[n + q0] != value || ie[2 * n + q0] != value) simple_profile = false;
+      }
       if (!simple_profile) {
         if (z_profile_explicit) {
           std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients, invk=1, and uniform lossless magnetic material\n");
@@ -447,6 +473,7 @@ int main(int argc, char** argv) {
     if (z_profile) {
       CUDA_OK(cudaMemcpyToSymbol(c_a_profile, a_profile.data(), a_profile.size() * nf));
       CUDA_OK(cudaMemcpyToSymbol(c_b_profile, b_profile.data(), b_profile.size() * nf));
+      CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, material_values, material_count * nf));
       std::fprintf(stderr, "z_profile=verified nz=%d\n", nz);
     }
     }
@@ -512,6 +539,7 @@ int main(int argc, char** argv) {
     have_detector=true;
   }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
+  unsigned char* d_material_id = nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
   CUDA_OK(alloc(&dE, E.size()*nf)); CUDA_OK(alloc(&dH,H.size()*nf)); CUDA_OK(alloc(&dpE,pE.size()*nf)); CUDA_OK(alloc(&dpH,pH.size()*nf));
@@ -519,6 +547,10 @@ int main(int argc, char** argv) {
   CUDA_OK(alloc(&dEo,E.size()*nf)); CUDA_OK(alloc(&dHo,H.size()*nf)); CUDA_OK(alloc(&dpEo,pE.size()*nf)); CUDA_OK(alloc(&dpHo,pH.size()*nf));
   auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
   CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH)); CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
+  if (z_profile) {
+    CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
+    CUDA_OK(cudaMemcpy(d_material_id, material_ids.data(), material_ids.size() * sizeof(unsigned char), cudaMemcpyHostToDevice));
+  }
   if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
   int detector_blocks = (plane + 255) / 256;
   if (have_detector) {
@@ -567,8 +599,8 @@ int main(int argc, char** argv) {
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
-    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
-    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
     if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
@@ -636,5 +668,5 @@ int main(int argc, char** argv) {
   }
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
