@@ -21,9 +21,9 @@
       "thin_z_7x9x2_s4",
       "checkerboard_10x9x8_s3",
       "sparse_12x10x9_s6",
-      "checkerboard_lossless_9x8x7_s4"
-      ,"ramp_11x10x9_s3"
-      ,"sinusoid_12x9x10_s4"
+      "checkerboard_lossless_9x8x7_s4",
+      "ramp_11x10x9_s3",
+      "sinusoid_12x9x10_s4"
     ],
     "short_sequence": [
       "random_17x13x23_1step",
