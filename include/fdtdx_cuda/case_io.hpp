@@ -78,6 +78,8 @@ bool generate_detector(const DetectorSpec& spec, DetectorData& output,
 // failure, return false and write a short diagnostic when error is non-null.
 bool read_case(std::istream& input, CaseData& output, std::string* error = nullptr);
 bool read_case_file(const std::string& path, CaseData& output, std::string* error = nullptr);
+bool write_case_file(const std::string& path, const CaseData& state,
+                     std::string* error = nullptr);
 
 // Write the four propagated state arrays in the established state-file
 // format.  Material and CPML coefficient arrays are intentionally omitted from

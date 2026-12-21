@@ -186,16 +186,19 @@ int main(int argc, char** argv) {
     H[2 * cells + shifted] = -0.75f;
   }
 
-  std::ofstream file(output, std::ios::binary);
-  if (!file) { std::cerr << "cannot open output: " << output << "\n"; return 1; }
-  file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-  auto write = [&file](const std::vector<float>& values) {
-    file.write(reinterpret_cast<const char*>(values.data()),
-               static_cast<std::streamsize>(values.size() * sizeof(float)));
-  };
-  write(E); write(H); write(psi_E); write(psi_H); write(a); write(b); write(inv_kappa);
-  write(inv_eps); write(inv_mu); write(sigma_E); write(sigma_H);
-  if (!file) { std::cerr << "failed while writing output\n"; return 1; }
+  fdtdx_cuda::CaseData case_data;
+  case_data.shape = header;
+  case_data.E = std::move(E); case_data.H = std::move(H);
+  case_data.psi_E = std::move(psi_E); case_data.psi_H = std::move(psi_H);
+  case_data.a = std::move(a); case_data.b = std::move(b);
+  case_data.invk = std::move(inv_kappa);
+  case_data.inv_eps = std::move(inv_eps); case_data.inv_mu = std::move(inv_mu);
+  case_data.sigma_e = std::move(sigma_E); case_data.sigma_h = std::move(sigma_H);
+  std::string case_error;
+  if (!fdtdx_cuda::write_case_file(output, case_data, &case_error)) {
+    std::cerr << case_error << '\n';
+    return 1;
+  }
 
   if (!source_output.empty()) {
     const auto waveform = source_waveform == "impulse"

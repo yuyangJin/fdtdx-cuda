@@ -4,7 +4,7 @@
 #include <string>
 
 int main(int argc, char** argv) {
-  if (argc != 3) return 2;
+  if (argc != 4) return 2;
   fdtdx_cuda::CaseData state;
   std::string error;
   if (!fdtdx_cuda::read_case_file(argv[1], state, &error)) {
@@ -12,6 +12,10 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!fdtdx_cuda::write_state_file(argv[2], state.shape, state, &error)) {
+    std::cerr << error << '\n';
+    return 1;
+  }
+  if (!fdtdx_cuda::write_case_file(argv[3], state, &error)) {
     std::cerr << error << '\n';
     return 1;
   }

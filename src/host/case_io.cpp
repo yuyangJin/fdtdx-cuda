@@ -163,6 +163,30 @@ bool read_case_file(const std::string& path, CaseData& output, std::string* erro
   return read_case(input, output, error);
 }
 
+bool write_case_file(const std::string& path, const CaseData& state,
+                     std::string* error) {
+  const std::size_t cells = cell_count(state.shape);
+  if (cells == 0 || state.E.size() != 3 * cells || state.H.size() != 3 * cells ||
+      state.psi_E.size() != 6 * cells || state.psi_H.size() != 6 * cells ||
+      state.a.size() != 6 * cells || state.b.size() != 6 * cells ||
+      state.invk.size() != 6 * cells || state.inv_eps.size() != 3 * cells ||
+      state.inv_mu.size() != 3 * cells || state.sigma_e.size() != 3 * cells ||
+      state.sigma_h.size() != 3 * cells) {
+    return fail(error, "invalid case array sizes");
+  }
+  std::ofstream output(path, std::ios::binary);
+  if (!output) return fail(error, "failed to open case output");
+  output.write(reinterpret_cast<const char*>(&state.shape), sizeof(state.shape));
+  for (const auto* values : {&state.E, &state.H, &state.psi_E, &state.psi_H,
+                             &state.a, &state.b, &state.invk, &state.inv_eps,
+                             &state.inv_mu, &state.sigma_e, &state.sigma_h}) {
+    output.write(reinterpret_cast<const char*>(values->data()),
+                 static_cast<std::streamsize>(values->size() * kFloatBytes));
+  }
+  if (!output) return fail(error, "failed to write case");
+  return true;
+}
+
 bool write_state(std::ostream& output, const GridShape& shape,
                  const CaseData& state, std::string* error) {
   const std::size_t cells = cell_count(shape);

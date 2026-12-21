@@ -43,6 +43,9 @@ case/state 读写边界。CUDA stepper 现在通过这个 API 读取完整输入
 会在不启动 GPU 的情况下验证尺寸检查、数组长度、状态文件字节布局，以及
 source/detector binary 的元数据和 float32 数组长度。
 
+`write_case_file` 负责完整 case binary 的写入，host smoke test 会把读取后再写出
+的 case 与原文件逐字节比较。
+
 同一 API 还提供 `SourceData` 和 `DetectorData` 的读写函数。stepper 的 source
 注入和 detector phase 输入已经通过这些纯 C++ 函数进入运行时，C++ generator
 也使用同一组 writer 生成 binary 文件，避免两套格式实现发生漂移。
