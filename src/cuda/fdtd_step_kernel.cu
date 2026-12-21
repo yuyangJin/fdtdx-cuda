@@ -332,9 +332,12 @@ int main(int argc, char** argv) {
     for (size_t q = 0; q < im.size() && material_lossless; ++q)
       if (im[q] != 1.0f) material_lossless = false;
   }
-  // The specialized equations also implement source injection and detector
-  // accumulation.  They can therefore be used for a complete lossless case.
-  bool use_lossless = material_lossless;
+  // The specialized equations reorder floating-point operations.  That is
+  // observably different from the original fdtdx reference for arbitrary
+  // initial fields, even when sigma is zero.  Keep the implementation for
+  // later work, but use the reference-order kernel until a bitwise proof is
+  // available.
+  bool use_lossless = false;
   constexpr float c = 0.99f / 1.7320508075688772f; constexpr float eta0 = 376.730313668f;
   // 128 threads gave the best stable time on the A100 PCIe node in the
   // block-size sweep (64/128/256/512).  Each thread owns one cell, so this
