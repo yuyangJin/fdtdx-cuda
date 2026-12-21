@@ -37,6 +37,11 @@ E/H/CPML trace，再与 CUDA 的 `--trace-cell` 输出比较。它用于定位�
 输入格式和参考文件由上游 HOLO profiling 工具生成，接口稳定后会在本仓库
 补充独立的生成器。
 
+`include/fdtdx_cuda/case_io.hpp` 和 `src/host/case_io.cpp` 提供了纯 C++ 的
+case/state 读写边界。CUDA stepper 现在通过这个 API 读取完整输入并写出
+`E/H/psi_E/psi_H` 状态，二进制格式和此前版本保持一致。`tests/check_case_io.sh`
+会在不启动 GPU 的情况下验证尺寸检查、数组长度和状态文件字节布局。
+
 ## 构建
 
 ```bash

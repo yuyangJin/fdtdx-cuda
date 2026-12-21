@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+#include <vector>
+
+namespace fdtdx_cuda {
+
+struct GridShape {
+  std::int32_t nx = 0;
+  std::int32_t ny = 0;
+  std::int32_t nz = 0;
+};
+
+// The binary case format stores all arrays in float32, component-major order,
+// with z as the contiguous coordinate.  This structure is the C++ boundary
+// used by the CUDA runtime and contains no Python or JAX objects.
+struct CaseData {
+  GridShape shape;
+  std::vector<float> E;
+  std::vector<float> H;
+  std::vector<float> psi_E;
+  std::vector<float> psi_H;
+  std::vector<float> a;
+  std::vector<float> b;
+  std::vector<float> invk;
+  std::vector<float> inv_eps;
+  std::vector<float> inv_mu;
+  std::vector<float> sigma_e;
+  std::vector<float> sigma_h;
+};
+
+std::size_t cell_count(const GridShape& shape);
+
+// Read the complete input case from an already-open binary stream.  On
+// failure, return false and write a short diagnostic when error is non-null.
+bool read_case(std::istream& input, CaseData& output, std::string* error = nullptr);
+bool read_case_file(const std::string& path, CaseData& output, std::string* error = nullptr);
+
+// Write the four propagated state arrays in the established state-file
+// format.  Material and CPML coefficient arrays are intentionally omitted from
+// a state checkpoint, matching the existing fdtd_step_kernel output.
+bool write_state(std::ostream& output, const GridShape& shape,
+                 const CaseData& state, std::string* error = nullptr);
+bool write_state_file(const std::string& path, const GridShape& shape,
+                      const CaseData& state, std::string* error = nullptr);
+
+}  // namespace fdtdx_cuda

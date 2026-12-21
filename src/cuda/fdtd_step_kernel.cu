@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "fdtdx_cuda/case_io.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <fstream>
@@ -10,7 +11,7 @@
 #include <iomanip>
 #include <sstream>
 
-struct Header { int32_t nx, ny, nz; };
+using Header = fdtdx_cuda::GridShape;
 #define CUDA_OK(x) do { auto e=(x); if(e!=cudaSuccess){std::fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); return 2;} } while(0)
 
 // The z-profile path is enabled only for cases proven to be separable in x/y.
@@ -384,10 +385,16 @@ int main(int argc, char** argv) {
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
-  std::ifstream f(positional[0], std::ios::binary); Header h{}; f.read((char*)&h, sizeof(h));
+  fdtdx_cuda::CaseData input_case;
+  std::string input_error;
+  if (!fdtdx_cuda::read_case_file(positional[0], input_case, &input_error)) {
+    std::fprintf(stderr, "%s\n", input_error.c_str());
+    return 1;
+  }
+  Header h = input_case.shape;
   int nx=h.nx, ny=h.ny, nz=h.nz;
   const long long cell_count = static_cast<long long>(nx) * ny * nz;
-  if (nx <= 0 || ny <= 0 || nz <= 0 || cell_count > static_cast<long long>(INT32_MAX)) {
+  if (cell_count > static_cast<long long>(INT32_MAX)) {
     std::fprintf(stderr, "invalid grid dimensions %d x %d x %d\n", nx, ny, nz);
     return 1;
   }
@@ -397,12 +404,12 @@ int main(int argc, char** argv) {
     return 1;
   }
   int n=static_cast<int>(cell_count); size_t nf=sizeof(float);
-  std::vector<float> E(3*n), H(3*n), pE(6*n), pH(6*n), a(6*n), b(6*n), ik(6*n), ie(3*n), im(3*n), se(3*n), sh(3*n);
-  for (auto* x : {E.data(),H.data(),pE.data(),pH.data(),a.data(),b.data(),ik.data(),ie.data(),im.data(),se.data(),sh.data()}) {
-    size_t count = (x==pE.data() || x==pH.data() || x==a.data() || x==b.data() || x==ik.data()) ? 6*n : 3*n;
-    f.read((char*)x, count*nf);
-  }
-  if (!f) { std::fprintf(stderr, "short input\n"); return 1; }
+  auto E = std::move(input_case.E), H = std::move(input_case.H);
+  auto pE = std::move(input_case.psi_E), pH = std::move(input_case.psi_H);
+  auto a = std::move(input_case.a), b = std::move(input_case.b);
+  auto ik = std::move(input_case.invk), ie = std::move(input_case.inv_eps);
+  auto im = std::move(input_case.inv_mu), se = std::move(input_case.sigma_e);
+  auto sh = std::move(input_case.sigma_h);
   std::vector<float> a_profile, b_profile;
   std::vector<unsigned char> material_ids;
   float material_values[256] = {};
@@ -719,7 +726,14 @@ int main(int argc, char** argv) {
     to.write((char*)trace.data(), trace.size() * nf);
   }
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
-  std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
+  fdtdx_cuda::CaseData output_state;
+  output_state.E = std::move(E); output_state.H = std::move(H);
+  output_state.psi_E = std::move(pE); output_state.psi_H = std::move(pH);
+  std::string output_error;
+  if (!fdtdx_cuda::write_state_file(positional[1], h, output_state, &output_error)) {
+    std::fprintf(stderr, "%s\n", output_error.c_str());
+    return 1;
+  }
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
