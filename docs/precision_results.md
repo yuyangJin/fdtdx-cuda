@@ -28,13 +28,18 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | degenerate_x1_1x7x9_s3 | 1×7×9 | 3 | 有损 | bitwise 一致 |
 | degenerate_y1_8x1x9_s3 | 8×1×9 | 3 | 有损 | bitwise 一致 |
 | thin_z_7x9x2_s4 | 7×9×2 | 4 | 有损 | bitwise 一致 |
+| checkerboard_10x9x8_s3 | 10×9×8 | 3 | 有损 | bitwise 一致 |
+| sparse_12x10x9_s6 | 12×10×9 | 6 | 有损 | bitwise 一致 |
+| checkerboard_lossless_9x8x7_s4 | 9×8×7 | 4 | 无损 | bitwise 一致 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。
 
-截至 2026-12-21，完整脚本共执行 17 组输入，其中原有随机和长序列 9 组，
-新增结构化与退化网格 8 组。所有 17 组均通过。清单中的 16 个 kernel/短序列
-输入名称包含其中 8 组结构化测例，另外 2 个端到端名称由项目级测试保留。
+截至 2026-12-21，结构化快速脚本共执行 20 组输入，新增棋盘场、稀疏多点场
+和无损棋盘场各 1 组，全部通过。逐步前缀脚本覆盖 6 个输入族、32 个时间
+前缀，全部通过。每个前缀都重新由未修改 fdtdx 生成 reference，因此这些结果
+可以定位到已覆盖输入族的时间步边界。它们仍属于局部和短序列证据，不能单独
+证明所有物理配置的端到端等价性。
 
 ## 重现
 
@@ -50,6 +55,9 @@ srun -p octave --gres=gpu:1 bash -lc \
 脚本会重新用原始 fdtdx 生成 reference，然后运行 CUDA binary 并打印每类
 数组的误差统计。`tests/data/` 是生成文件，不作为人工修改的 reference
 提交到 Git。
+
+本次新增测例在 V100（`sm_70`）上实际执行。若在 A100 上运行，按上面的
+`CUDA_ARCH=sm_80` 重新编译，避免使用不匹配的 GPU 二进制。
 
 ## 当前精度边界
 
