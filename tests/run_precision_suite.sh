@@ -8,10 +8,10 @@ DATA="${ROOT}/tests/data"
 mkdir -p "${DATA}"
 
 run_case() {
-  local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}"
+  local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}" pattern="${8:-random}"
   "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
     --nx "${nx}" --ny "${ny}" --nz "${nz}" --steps "${steps}" --seed "${seed}" \
-    ${mode} --output "${DATA}/${name}_case.bin" --expected "${DATA}/${name}_expected.bin"
+    ${mode} --pattern "${pattern}" --output "${DATA}/${name}_case.bin" --expected "${DATA}/${name}_expected.bin"
   "${BIN}" "${DATA}/${name}_case.bin" "${DATA}/${name}_cuda.bin" "${steps}" ${mode}
   "${PY}" "${ROOT}/tests/compare_state.py" \
     "${DATA}/${name}_expected.bin" "${DATA}/${name}_cuda.bin"
@@ -26,3 +26,9 @@ run_case seed_3_13x15x19_s3 13 15 19 3 3
 run_case seed_41_15x10x21_s5 15 10 21 5 41
 run_case seed_777_9x14x17_s2 9 14 17 2 777 --lossless
 run_case long_13x11x17_s100 13 11 17 100 314159
+# Structured inputs exercise local update regions with minimal temporal depth.
+run_case zero_8x7x9_s3 8 7 9 3 1 "" zero
+run_case impulse_9x8x11_s4 9 8 11 4 2 "" impulse
+run_case extreme_7x10x13_s2 7 10 13 2 3 "" extreme
+run_case impulse_lossless_12x9x14_s8 12 9 14 8 4 --lossless impulse
+run_case zero_lossy_10x12x8_s5 10 12 8 5 5 "" zero

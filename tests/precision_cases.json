@@ -10,7 +10,12 @@
       "material_lossless",
       "material_lossy",
       "source_plane_constant",
-      "detector_small_plane"
+      "detector_small_plane",
+      "zero_8x7x9_s3",
+      "impulse_9x8x11_s4",
+      "extreme_7x10x13_s2",
+      "impulse_lossless_12x9x14_s8",
+      "zero_lossy_10x12x8_s5"
     ],
     "short_sequence": [
       "random_17x13x23_1step",

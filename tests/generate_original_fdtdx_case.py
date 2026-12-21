@@ -38,6 +38,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=20261221)
     ap.add_argument("--lossless", action="store_true")
+    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     args = ap.parse_args()
@@ -54,6 +55,18 @@ def main() -> None:
     H = rand(3, -1.0, 1.0)
     psi_E = rand(6, -0.05, 0.05)
     psi_H = rand(6, -0.05, 0.05)
+    if args.pattern == "zero":
+        E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
+    elif args.pattern == "impulse":
+        E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
+        i, j, k = nx // 2, ny // 2, nz // 2
+        E[0, i, j, k] = np.float32(1.0)
+        H[1, (i + 1) % nx, (j + 2) % ny, (k + 1) % nz] = np.float32(-0.75)
+    elif args.pattern == "extreme":
+        E = rand(3, -1e-6, 1e-6)
+        H = rand(3, -1e4, 1e4)
+        psi_E = rand(6, -1e-7, 1e-7)
+        psi_H = rand(6, -1e3, 1e3)
     alpha = rand(6, 0.01, 0.03)
     kappa = rand(6, 1.0, 1.3)
     sigma = rand(6, 0.001, 0.011)
