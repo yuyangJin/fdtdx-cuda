@@ -173,3 +173,23 @@ GPU 二进制。
 同一输入的三个 generator 文件还固定了 SHA-256 回归值，见
 `tests/check_generator_hash.sh`。这可以捕获随机序列、CPML 公式或 source/detector
 phase 生成顺序的意外改变。
+
+## 2026-12-22 可复用 C++ CUDA stepper API
+
+`feat#38-cpp-cuda-stepper-api` 新增 `fdtdx_cuda::CudaStepper`。它直接在 C++
+进程内分配 CUDA 状态、执行 E/H 时间步，并可绑定已有的 `SourceData` 和
+`DetectorData`。kernel 定义从 CLI 文件抽到共享 CUDA 头，CLI 和对象 API 使用
+同一组更新 kernel。
+
+在 `octave` 分区 NVIDIA A100-PCIE-40GB 上，使用 9×8×11 网格、CPML、8 步
+Gaussian uniform `Ey` source 和 detector，`tests/cuda_stepper_smoke.cpp` 将
+对象 API 输出与现有 CLI 输出逐字节比较，结果为：
+
+```text
+cpp_stepper_smoke_passed=true steps=8
+cpp_stepper_source_detector_bitwise_equal=true
+```
+
+比较覆盖完整 E、H、`psi_E`、`psi_H` state binary 和四个 detector phasor
+float32。这个工作证明了可复用 C++ runtime 接口的数学路径与已有 CLI 等价，
+没有把接口调用的结果写成新的性能提升。
