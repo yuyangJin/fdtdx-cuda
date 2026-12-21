@@ -13,6 +13,12 @@
 struct Header { int32_t nx, ny, nz; };
 #define CUDA_OK(x) do { auto e=(x); if(e!=cudaSuccess){std::fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); return 2;} } while(0)
 
+// The z-profile path is enabled only for cases proven to be separable in x/y.
+// 2 * 6 * 1024 float32 values fit within the device constant-memory limit.
+constexpr int MAX_PROFILE_Z = 1024;
+__constant__ float c_a_profile[6 * MAX_PROFILE_Z];
+__constant__ float c_b_profile[6 * MAX_PROFILE_Z];
+
 __device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz) {
   return (i * ny + j) * nz + k;
 }
@@ -20,6 +26,31 @@ __device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz)
 __device__ __forceinline__ int prev_periodic(int x, int n) { return x == 0 ? n - 1 : x - 1; }
 __device__ __forceinline__ int next_periodic(int x, int n) { return x + 1 == n ? 0 : x + 1; }
 
+template <bool UseZProfile>
+__device__ __forceinline__ float read_a_profile(const float* a, int component, int q, int k, int n, int nz) {
+  if constexpr (UseZProfile) {
+    if (component == 0 || component == 1 || component == 3 || component == 4) return 0.0f;
+    return c_a_profile[component * nz + k];
+  }
+  return a[component * n + q];
+}
+
+template <bool UseZProfile>
+__device__ __forceinline__ float read_b_profile(const float* b, int component, int q, int k, int n, int nz) {
+  if constexpr (UseZProfile) {
+    if (component == 0 || component == 1 || component == 3 || component == 4) return 1.0f;
+    return c_b_profile[component * nz + k];
+  }
+  return b[component * n + q];
+}
+
+template <bool UseZProfile>
+__device__ __forceinline__ float read_ik_profile(const float* ik, int component, int q, int k, int n, int nz) {
+  if constexpr (UseZProfile) return 1.0f;
+  return ik[component * n + q];
+}
+
+template <bool UseZProfile>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
                                 const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
@@ -47,17 +78,17 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   float dxHz = h2 - H[2*N + qm_i];
   float dxHy = h1 - H[N + qm_i];
   float dyHx = h0 - H[qm_j];
-  float p0 = b[N + q] * psi[q] + a[N + q] * dyHz;
-  float p1 = b[2*N + q] * psi[N + q] + a[2*N + q] * dzHy;
-  float p2 = b[2*N + q] * psi[2*N + q] + a[2*N + q] * dzHx;
-  float p3 = b[q] * psi[3*N + q] + a[q] * dxHz;
-  float p4 = b[q] * psi[4*N + q] + a[q] * dxHy;
-  float p5 = b[N + q] * psi[5*N + q] + a[N + q] * dyHx;
+  float p0 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHz;
+  float p1 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[N + q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHy;
+  float p2 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[2*N + q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHx;
+  float p3 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[3*N + q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHz;
+  float p4 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[4*N + q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHy;
+  float p5 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[5*N + q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHx;
   psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
   psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
-  float cx = (invk[N+q]*dyHz + p0) - (invk[2*N+q]*dzHy + p1);
-  float cy = (invk[2*N+q]*dzHx + p2) - (invk[q]*dxHz + p3);
-  float cz = (invk[q]*dxHy + p4) - (invk[N+q]*dyHx + p5);
+  float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHy + p1);
+  float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHz + p3);
+  float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHx + p5);
   float se = sigma_e[q], ie = inv_eps[q];
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
@@ -72,6 +103,7 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
+template <bool UseZProfile>
 __global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
@@ -100,17 +132,17 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   float dxEz = E[Ez + (qp_i-q)] - e2;
   float dxEy = E[Ey + (qp_i-q)] - e1;
   float dyEx = E[Ex + (qp_j-q)] - e0;
-  float p0 = b[4*N+q] * psi[q] + a[4*N+q] * dyEz;
-  float p1 = b[5*N+q] * psi[N+q] + a[5*N+q] * dzEy;
-  float p2 = b[5*N+q] * psi[2*N+q] + a[5*N+q] * dzEx;
-  float p3 = b[3*N+q] * psi[3*N+q] + a[3*N+q] * dxEz;
-  float p4 = b[3*N+q] * psi[4*N+q] + a[3*N+q] * dxEy;
-  float p5 = b[4*N+q] * psi[5*N+q] + a[4*N+q] * dyEx;
+  float p0 = read_b_profile<UseZProfile>(b, 4, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile>(a, 4, q, k, n, nz) * dyEz;
+  float p1 = read_b_profile<UseZProfile>(b, 5, q, k, n, nz) * psi[N+q] + read_a_profile<UseZProfile>(a, 5, q, k, n, nz) * dzEy;
+  float p2 = read_b_profile<UseZProfile>(b, 5, q, k, n, nz) * psi[2*N+q] + read_a_profile<UseZProfile>(a, 5, q, k, n, nz) * dzEx;
+  float p3 = read_b_profile<UseZProfile>(b, 3, q, k, n, nz) * psi[3*N+q] + read_a_profile<UseZProfile>(a, 3, q, k, n, nz) * dxEz;
+  float p4 = read_b_profile<UseZProfile>(b, 3, q, k, n, nz) * psi[4*N+q] + read_a_profile<UseZProfile>(a, 3, q, k, n, nz) * dxEy;
+  float p5 = read_b_profile<UseZProfile>(b, 4, q, k, n, nz) * psi[5*N+q] + read_a_profile<UseZProfile>(a, 4, q, k, n, nz) * dyEx;
   psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
   psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
-  float cx = (invk[N+q]*dyEz + p0) - (invk[2*N+q]*dzEy + p1);
-  float cy = (invk[2*N+q]*dzEx + p2) - (invk[q]*dxEz + p3);
-  float cz = (invk[q]*dxEy + p4) - (invk[N+q]*dyEx + p5);
+  float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyEz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzEy + p1);
+  float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzEx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxEz + p3);
+  float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxEy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyEx + p5);
   float sh = sigma_h[q], im = inv_mu[q];
   float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
@@ -279,7 +311,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false;
+  bool lossless = false, fast_detector = false, record_detector = false, z_profile = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -288,6 +320,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--z-profile") == 0) z_profile = true;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -316,7 +349,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -340,6 +373,44 @@ int main(int argc, char** argv) {
     f.read((char*)x, count*nf);
   }
   if (!f) { std::fprintf(stderr, "short input\n"); return 1; }
+  std::vector<float> a_profile, b_profile;
+  if (z_profile) {
+    if (nz > MAX_PROFILE_Z) {
+      std::fprintf(stderr, "--z-profile supports nz <= %d\n", MAX_PROFILE_Z);
+      return 1;
+    }
+    a_profile.resize(6 * nz); b_profile.resize(6 * nz);
+    auto extract_profile = [&](const std::vector<float>& full, std::vector<float>& profile) {
+      for (int comp = 0; comp < 6; ++comp) for (int k = 0; k < nz; ++k) {
+        float value = full[(size_t)comp * n + k];
+        profile[(size_t)comp * nz + k] = value;
+        for (int i = 0; i < nx; ++i) for (int j = 0; j < ny; ++j) {
+          size_t q0 = (size_t)(i * ny + j) * nz + k;
+          if (full[(size_t)comp * n + q0] != value) return false;
+        }
+      }
+      return true;
+    };
+    if (!extract_profile(a, a_profile) || !extract_profile(b, b_profile)) {
+      std::fprintf(stderr, "--z-profile requested but a/b are not x/y separable\n");
+      return 1;
+    }
+    bool simple_profile = true;
+    for (int k = 0; k < nz; ++k) {
+      if (a_profile[k] != 0.0f || a_profile[nz + k] != 0.0f ||
+          a_profile[3 * nz + k] != 0.0f || a_profile[4 * nz + k] != 0.0f ||
+          b_profile[k] != 1.0f || b_profile[nz + k] != 1.0f ||
+          b_profile[3 * nz + k] != 1.0f || b_profile[4 * nz + k] != 1.0f) simple_profile = false;
+    }
+    for (size_t q0 = 0; q0 < ik.size(); ++q0) if (ik[q0] != 1.0f) simple_profile = false;
+    if (!simple_profile) {
+      std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients and invk=1\n");
+      return 1;
+    }
+    CUDA_OK(cudaMemcpyToSymbol(c_a_profile, a_profile.data(), a_profile.size() * nf));
+    CUDA_OK(cudaMemcpyToSymbol(c_b_profile, b_profile.data(), b_profile.size() * nf));
+    std::fprintf(stderr, "z_profile=verified nz=%d\n", nz);
+  }
   int pml = 0; bool any_active = false; int first_inactive = -1; bool active_after_gap = false;
   for (int k=0; k<nz/2; ++k) {
     bool active=false;
@@ -456,11 +527,13 @@ int main(int argc, char** argv) {
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
-    else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
     if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
-    else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
     if (trace_enabled) trace_cell_kernel<<<1,1>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
