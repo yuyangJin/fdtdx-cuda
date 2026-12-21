@@ -6,9 +6,11 @@ CASE="${1:-/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_case
 STEPS="${2:-16784}"
 REPEATS="${3:-3}"
 BIN="${ROOT}/build/fdtd_step_kernel"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fdtdx_cuda_benchmark.XXXXXX")"
+trap 'rmdir "${TMP_DIR}" 2>/dev/null || true' EXIT
 times=()
 for run in $(seq 1 "${REPEATS}"); do
-  output="/tmp/fdtdx_cuda_benchmark_${SLURM_JOB_ID:-local}_${run}.bin"
+  output="${TMP_DIR}/run_${run}.bin"
   raw="$(${BIN} "${CASE}" "${output}" "${STEPS}" 2>&1)"
   printf '%s\n' "${raw}" >&2
   line="$(printf '%s\n' "${raw}" | awk '/^kernel_s / {print $2}')"
