@@ -19,6 +19,7 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | seed_3_13x15x19_s3 | 13×15×19 | 3 | 有损 | bitwise 一致 |
 | seed_41_15x10x21_s5 | 15×10×21 | 5 | 有损 | bitwise 一致 |
 | seed_777_9x14x17_s2 | 9×14×17 | 2 | 无损 | bitwise 一致 |
+| long_13x11x17_s100 | 13×11×17 | 100 | 有损 | bitwise 一致 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。
