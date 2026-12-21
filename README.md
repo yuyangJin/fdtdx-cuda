@@ -24,6 +24,15 @@ reference。它属于验证工具，不属于最终移植实现，也不会被 C
 只增加显存到主机的调试拷贝，不改变更新 kernel 的算术顺序，适合定位第一步
 出现差异的状态更新。
 
+完整 M 输入还可以运行 `tests/run_original_scan_trace.sh`。该脚本恢复未修改
+fdtdx 的 `curl_E` 和 `curl_H`，从原始 `jax.lax.scan` 导出指定网格点的逐步
+E/H/CPML trace，再与 CUDA 的 `--trace-cell` 输出比较。它用于定位长序列首个
+差异，不能把 trace 相等范围外推为完整端到端等价。
+
+若需要继续拆分到单元更新内部，可运行 `tests/run_original_scan_terms.sh`。
+它比较同一时间步的 `curl_H`、E 更新、六个 E 有限差分项、`curl_E` 和 H 更新，
+用于判断差异来自哪个邻居或哪一段边界修正。
+
 当前 kernel 使用 component-major、z-contiguous 的 float32 二进制状态布局。
 输入格式和参考文件由上游 HOLO profiling 工具生成，接口稳定后会在本仓库
 补充独立的生成器。
