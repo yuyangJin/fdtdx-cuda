@@ -39,6 +39,10 @@ STRUCTURED_ONLY=1 tests/run_precision_suite.sh
 执行 1、2、4、8、16 步后的四组状态。此层用于发现时间步之间的状态交换、
 双缓冲和舍入顺序问题，成本远小于完整 M forward。
 
+CUDA 程序支持 `--checkpoint-prefix PREFIX`。开启后每个时间步都会写出完整
+状态文件，逐步脚本用同一初始状态的一次 CUDA 运行与各个时间前缀的原始
+fdtdx reference 比较，从而报告首次出现差异的时间步。
+
 建议至少包含以下测例：
 
 1. 全零场加随机 CPML 系数

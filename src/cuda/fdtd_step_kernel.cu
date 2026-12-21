@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <string>
+#include <iomanip>
+#include <sstream>
 
 struct Header { int32_t nx, ny, nz; };
 #define CUDA_OK(x) do { auto e=(x); if(e!=cudaSuccess){std::fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); return 2;} } while(0)
@@ -263,15 +266,27 @@ __global__ void phasor_record_kernel(const float* E, float* records,
 
 int main(int argc, char** argv) {
   bool lossless = false, fast_detector = false, record_detector = false;
+  std::string checkpoint_prefix;
+  std::vector<const char*> positional;
   for (int ai = 1; ai < argc; ++ai) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
-    if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
-    if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
+    else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
+      if (ai + 1 >= argc) {
+        std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
+        return 1;
+      }
+      checkpoint_prefix = argv[++ai];
+    } else positional.push_back(argv[ai]);
   }
-  int effective_argc = argc - (lossless ? 1 : 0) - (fast_detector ? 1 : 0) - (record_detector ? 1 : 0);
-  if (effective_argc < 3 || effective_argc > 6 || (fast_detector && record_detector)) { std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector]\n", argv[0]); return 1; }
-  int steps = argc >= 4 ? std::atoi(argv[3]) : 1;
-  std::ifstream f(argv[1], std::ios::binary); Header h{}; f.read((char*)&h, sizeof(h));
+  if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix]\n", argv[0]);
+    return 1;
+  }
+  int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
+  if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
+  std::ifstream f(positional[0], std::ios::binary); Header h{}; f.read((char*)&h, sizeof(h));
   int nx=h.nx, ny=h.ny, nz=h.nz, n=nx*ny*nz; size_t nf=sizeof(float);
   std::vector<float> E(3*n), H(3*n), pE(6*n), pH(6*n), a(6*n), b(6*n), ik(6*n), ie(3*n), im(3*n), se(3*n), sh(3*n);
   for (auto* x : {E.data(),H.data(),pE.data(),pH.data(),a.data(),b.data(),ik.data(),ie.data(),im.data(),se.data(),sh.data()}) {
@@ -305,17 +320,17 @@ int main(int argc, char** argv) {
         }
   }
   int src_steps=0, src_z=-1, plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
-  if (effective_argc >= 5) {
-    std::ifstream sf(argv[4], std::ios::binary); Header shdr{}; sf.read((char*)&shdr,sizeof(shdr));
+  if (positional.size() >= 4) {
+    std::ifstream sf(positional[3], std::ios::binary); Header shdr{}; sf.read((char*)&shdr,sizeof(shdr));
     if (!sf || shdr.nx != nx || shdr.ny != ny || shdr.nz != nz) { std::fprintf(stderr, "invalid source file\n"); return 1; }
     sf.read((char*)&src_steps,sizeof(int)); sf.read((char*)&src_z,sizeof(int));
     src_e.resize((size_t)src_steps*3*plane); src_h.resize((size_t)src_steps*3*plane);
     sf.read((char*)src_e.data(),src_e.size()*nf); sf.read((char*)src_h.data(),src_h.size()*nf);
-    if (!sf) { std::fprintf(stderr, "short source file\n"); return 1; }
+    if (!sf || src_steps < steps) { std::fprintf(stderr, "short source file or fewer source steps than requested\n"); return 1; }
   }
   int monitor_z=-1; std::vector<float> phase; float *dphase=nullptr, *dphasor=nullptr; bool have_detector=false;
-  if (effective_argc >= 6) {
-    std::ifstream df(argv[5], std::ios::binary); Header dh{}; df.read((char*)&dh,sizeof(dh));
+  if (positional.size() >= 5) {
+    std::ifstream df(positional[4], std::ios::binary); Header dh{}; df.read((char*)&dh,sizeof(dh));
     if (!df || dh.nx != nx || dh.ny != ny || dh.nz != nz) { std::fprintf(stderr, "invalid detector file\n"); return 1; }
     int det_steps=0; df.read((char*)&det_steps,sizeof(int)); df.read((char*)&monitor_z,sizeof(int));
     phase.resize((size_t)det_steps*2); df.read((char*)phase.data(),phase.size()*nf);
@@ -357,6 +372,22 @@ int main(int argc, char** argv) {
   // changes scheduling only and leaves all arithmetic unchanged.
   constexpr int threads = 128;
   int blocks=(n+threads-1)/threads;
+  auto write_checkpoint = [&](int step) -> bool {
+    if (checkpoint_prefix.empty()) return true;
+    std::ostringstream path;
+    path << checkpoint_prefix << "_step_" << std::setw(6) << std::setfill('0') << step << ".bin";
+    std::ofstream out(path.str(), std::ios::binary);
+    if (!out) return false;
+    out.write((char*)&h, sizeof(h));
+    auto copy_back = [](float* host, float* device, size_t bytes) {
+      return cudaMemcpy(host, device, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+    };
+    if (!copy_back(E.data(), dE, E.size()*nf) || !copy_back(H.data(), dH, H.size()*nf) ||
+        !copy_back(pE.data(), dpE, pE.size()*nf) || !copy_back(pH.data(), dpH, pH.size()*nf)) return false;
+    out.write((char*)E.data(), E.size()*nf); out.write((char*)H.data(), H.size()*nf);
+    out.write((char*)pE.data(), pE.size()*nf); out.write((char*)pH.data(), pH.size()*nf);
+    return static_cast<bool>(out);
+  };
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
@@ -367,6 +398,10 @@ int main(int argc, char** argv) {
     else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
+    if (!write_checkpoint(it + 1)) {
+      std::fprintf(stderr, "failed to write checkpoint for step %d\n", it + 1);
+      return 1;
+    }
     if (have_detector) {
       if (fast_detector) {
         phasor_partial_kernel<<<detector_blocks,256,2*256*sizeof(double)>>>(dE,dpartial,dphase,monitor_z,nx,ny,nz,it);
@@ -400,8 +435,9 @@ int main(int argc, char** argv) {
     } else {
       CUDA_OK(cudaMemcpy(ph,dphasor,4*nf,cudaMemcpyDeviceToHost));
     }
-    std::ofstream po(std::string(argv[2])+".phasor",std::ios::binary); po.write((char*)ph,4*nf);
+    std::ofstream po(std::string(positional[1])+".phasor",std::ios::binary); po.write((char*)ph,4*nf);
   }
-  std::ofstream o(argv[2],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
+  CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
+  std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); return 0;
 }

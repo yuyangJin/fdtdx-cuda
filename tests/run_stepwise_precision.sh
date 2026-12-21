@@ -19,9 +19,20 @@ run_prefix_family() {
     --nx "${NX}" --ny "${NY}" --nz "${NZ}" --steps "${steps}" \
     --seed "${SEED}" --pattern "${pattern}" ${mode} \
     --output "${DATA}/${name}_case.bin" --expected "${DATA}/${name}_expected.bin"
-  "${BIN}" "${DATA}/${name}_case.bin" "${DATA}/${name}_cuda.bin" "${steps}"
-  "${PY}" "${ROOT}/tests/compare_state.py" \
-    "${DATA}/${name}_expected.bin" "${DATA}/${name}_cuda.bin"
+  done
+  # Run the CUDA stepper once and export every temporal prefix.  Comparing
+  # checkpoints catches the first divergent update while avoiding a separate
+  # GPU launch for every prefix.
+  local final_name="${family}_prefix_${max_steps}"
+  local checkpoint_prefix="${DATA}/${family}_checkpoint"
+  rm -f "${checkpoint_prefix}"_step_*.bin
+  "${BIN}" "${DATA}/${final_name}_case.bin" "${DATA}/${family}_cuda.bin" "${max_steps}" \
+    ${mode} --checkpoint-prefix "${checkpoint_prefix}"
+  for steps in $(seq 1 "${max_steps}"); do
+    name="${family}_prefix_${steps}"
+    "${PY}" "${ROOT}/tests/compare_state.py" \
+      "${DATA}/${name}_expected.bin" \
+      "${checkpoint_prefix}_step_$(printf '%06d' "${steps}").bin"
   done
 }
 run_prefix_family impulse impulse "" 8

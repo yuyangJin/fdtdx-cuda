@@ -19,6 +19,11 @@ reference。它属于验证工具，不属于最终移植实现，也不会被 C
 - serial detector、fast detector 和 record detector
 - lossless 专用路径和 interior auxiliary 零状态检查
 
+精度调试时可以用 `--checkpoint-prefix PREFIX` 让 CUDA 程序在每个时间步
+写出 `PREFIX_step_000001.bin` 形式的完整 `E/H/psi_E/psi_H` 状态。这个选项
+只增加显存到主机的调试拷贝，不改变更新 kernel 的算术顺序，适合定位第一步
+出现差异的状态更新。
+
 当前 kernel 使用 component-major、z-contiguous 的 float32 二进制状态布局。
 输入格式和参考文件由上游 HOLO profiling 工具生成，接口稳定后会在本仓库
 补充独立的生成器。
