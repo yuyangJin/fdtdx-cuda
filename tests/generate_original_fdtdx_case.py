@@ -38,7 +38,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=20261221)
     ap.add_argument("--lossless", action="store_true")
-    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme", "checkerboard", "sparse"), default="random")
+    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     args = ap.parse_args()
@@ -84,6 +84,24 @@ def main() -> None:
         for p, value in zip(points, (0.125, -0.375, 0.875)):
             E[0, p[0], p[1], p[2]] = np.float32(value)
             H[2, p[0], p[1], p[2]] = np.float32(-value)
+    elif args.pattern == "ramp":
+        # A linear field makes each directional finite difference observable.
+        ii, jj, kk = np.indices(shape, dtype=np.float32)
+        q = (ii / max(nx, 1) + 2 * jj / max(ny, 1) - 3 * kk / max(nz, 1)).astype(np.float32)
+        E = np.stack([0.11 + q, -0.23 + 0.5 * q, 0.37 - 0.25 * q]).astype(np.float32)
+        H = np.stack([-0.19 + 0.75 * q, 0.41 - 0.6 * q, -0.07 + 0.33 * q]).astype(np.float32)
+        psi_E = np.stack([0.01 * q] * 6).astype(np.float32)
+        psi_H = np.stack([-0.015 * q] * 6).astype(np.float32)
+    elif args.pattern == "sinusoid":
+        # Smooth periodic content exercises cancellation and wrap-around.
+        ii, jj, kk = np.indices(shape, dtype=np.float32)
+        phase = (2 * np.pi * ii / max(nx, 1) + 4 * np.pi * jj / max(ny, 1)
+                 + 6 * np.pi * kk / max(nz, 1)).astype(np.float32)
+        s, co = np.sin(phase).astype(np.float32), np.cos(phase).astype(np.float32)
+        E = np.stack([0.5 * s, -0.3 * co, 0.2 * (s + co)]).astype(np.float32)
+        H = np.stack([-0.4 * co, 0.25 * s, 0.15 * (s - co)]).astype(np.float32)
+        psi_E = np.stack([0.005 * s] * 6).astype(np.float32)
+        psi_H = np.stack([-0.007 * co] * 6).astype(np.float32)
     alpha = rand(6, 0.01, 0.03)
     kappa = rand(6, 1.0, 1.3)
     sigma = rand(6, 0.001, 0.011)
