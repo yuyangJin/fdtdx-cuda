@@ -125,6 +125,11 @@ reference 工具为了调用未修改的 fdtdx `curl_E` 和 `curl_H`，会先反
 的 `curl_H.x` 已先出现同量级差异。诊断脚本现在可以逐项输出六个有限差分项，
 但这类差异仍来自原始 JAX scan 的执行图舍入，尚未形成可用于正式 runtime 的修复。
 
+为排除 CPML 序列化舍入，另用原始 profile 在 A100 上通过 JAX 重新计算 `a/b/invk`
+并替换 CUDA case 后再次运行 128 步 trace。结果仍为 `max_abs=2.06147321e-14`、
+`nonzero=251`，和直接使用原 case 的结果相同。因此 profile 重建差异不是当前
+scan mismatch 的唯一来源。
+
 ## 重现
 
 在 GPU 计算节点执行：
