@@ -160,3 +160,12 @@ GPU 二进制。
 无损专用 kernel 会改变浮点运算顺序。它曾在随机场测试中产生明显差异，
 所以当前自动路径使用保持 reference 运算顺序的通用 kernel。专用 kernel
 只有在通过同样的 bitwise 回归后才能重新启用。
+
+## 2026-12-22 纯 C++ setup API
+
+`feat#31` 到 `feat#35` 将 case、source、detector、waveform、CPML 和材料
+参数的 binary 边界逐步抽成纯 C++ API。host smoke tests 检查了数组大小、元数据
+和 writer/reader 往返。`feat#35` 还用同一随机种子、同一输入参数，把 API 版本
+和拆分前的 generator 逐字节比较，case、source、detector 三个文件均为
+`cmp` 一致。这个结果验证 setup 层没有改变输入数据，不能替代 CUDA kernel
+在 A100 上的端到端精度回归。
