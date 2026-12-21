@@ -75,6 +75,13 @@ plane source case 也包含在这次运行中。manifest 中的 2 个端到端�
 时间前缀全部通过。该运行使用 `--checkpoint-prefix` 导出的每步完整状态，且
 比较器在任意数组不一致时返回非零退出码。
 
+2026-12-22 在 `octave` 分区的 NVIDIA A100-PCIE-40GB 上重新复核了完整 M 网格的
+Python eager reference 前缀。任务显式使用原始 fdtdx 导出的
+`fdtd_M_profile_gpu.npz`，避免从二进制 `a/b/invk` 反推 CPML profile。1、2、4、8、
+16、32、64、128、256、512 和 1024 步的 E、H、`psi_E`、`psi_H` 均为
+`array_equal=True`，最大绝对误差、最大相对误差和差异元素数量均为 0。该结果
+验证的是 eager 更新路径，不能扩展为 JAX `lax.scan` 或 16,784 步端到端通过。
+
 另外执行了 C++ plane source 专用的 32 步 checkpoint 测试，32 个时间前缀全部
 逐元素一致。完整 M 的差异只在长时间传播后出现，短 source checkpoint 不能
 替代 16,784 步端到端验证。
