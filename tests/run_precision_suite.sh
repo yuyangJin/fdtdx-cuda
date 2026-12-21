@@ -9,7 +9,7 @@ mkdir -p "${DATA}"
 
 run_case() {
   local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}" pattern="${8:-random}"
-    if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* && "$name" != checkerboard_* && "$name" != sparse_* && "$name" != ramp_* && "$name" != sinusoid_* ]]; then
+    if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != constant_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* && "$name" != checkerboard_* && "$name" != sparse_* && "$name" != ramp_* && "$name" != sinusoid_* ]]; then
     return 0
   fi
   "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
@@ -45,6 +45,8 @@ run_case sparse_12x10x9_s6 12 10 9 6 11 "" sparse
 run_case checkerboard_lossless_9x8x7_s4 9 8 7 4 12 --lossless checkerboard
 run_case ramp_11x10x9_s3 11 10 9 3 13 "" ramp
 run_case sinusoid_12x9x10_s4 12 9 10 4 14 "" sinusoid
+run_case constant_8x7x9_s3 8 7 9 3 15 "" constant
+run_case degenerate_z_8x7x1_s3 8 7 1 3 16 "" constant
 
 # Named short-sequence cases are real executions, rather than labels for a
 # planned test.  They keep the coverage table directly auditable while using

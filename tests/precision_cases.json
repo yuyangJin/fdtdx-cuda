@@ -15,7 +15,9 @@
       "sparse_12x10x9_s6",
       "checkerboard_lossless_9x8x7_s4",
       "ramp_11x10x9_s3",
-      "sinusoid_12x9x10_s4"
+      "sinusoid_12x9x10_s4",
+      "constant_8x7x9_s3",
+      "degenerate_z_8x7x1_s3"
     ],
     "short_sequence": [
       "random_17x13x23_1step",

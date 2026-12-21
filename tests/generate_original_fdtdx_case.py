@@ -38,7 +38,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=20261221)
     ap.add_argument("--lossless", action="store_true")
-    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid"), default="random")
+    ap.add_argument("--pattern", choices=("random", "zero", "constant", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     args = ap.parse_args()
@@ -57,6 +57,11 @@ def main() -> None:
     psi_H = rand(6, -0.05, 0.05)
     if args.pattern == "zero":
         E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
+    elif args.pattern == "constant":
+        # Constant fields have zero interior curl.  They isolate damping,
+        # CPML recurrence, and boundary handling from spatial gradients.
+        E.fill(np.float32(0.25)); H.fill(np.float32(-0.375))
+        psi_E.fill(np.float32(0.0125)); psi_H.fill(np.float32(-0.0175))
     elif args.pattern == "impulse":
         E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
         i, j, k = nx // 2, ny // 2, nz // 2
