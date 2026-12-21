@@ -169,3 +169,7 @@ GPU 二进制。
 和拆分前的 generator 逐字节比较，case、source、detector 三个文件均为
 `cmp` 一致。这个结果验证 setup 层没有改变输入数据，不能替代 CUDA kernel
 在 A100 上的端到端精度回归。
+
+同一输入的三个 generator 文件还固定了 SHA-256 回归值，见
+`tests/check_generator_hash.sh`。这可以捕获随机序列、CPML 公式或 source/detector
+phase 生成顺序的意外改变。
