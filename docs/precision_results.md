@@ -69,6 +69,10 @@ plane source case 也包含在这次运行中。manifest 中的 2 个端到端�
 时间前缀全部通过。该运行使用 `--checkpoint-prefix` 导出的每步完整状态，且
 比较器在任意数组不一致时返回非零退出码。
 
+另外执行了 C++ plane source 专用的 32 步 checkpoint 测试，32 个时间前缀全部
+逐元素一致。完整 M 的差异只在长时间传播后出现，短 source checkpoint 不能
+替代 16,784 步端到端验证。
+
 ## 重现
 
 在 GPU 计算节点执行：
