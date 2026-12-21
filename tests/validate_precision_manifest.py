@@ -23,6 +23,11 @@ def main() -> None:
     for name in REQUIRED_TIERS:
         if not tiers[name]:
             raise SystemExit(f"tier {name} must contain at least one case")
+        if len(tiers[name]) != len(set(tiers[name])):
+            raise SystemExit(f"tier {name} contains duplicate case names")
+    all_cases = [case for tier in tiers.values() for case in tier]
+    if len(all_cases) != len(set(all_cases)):
+        raise SystemExit("precision cases must belong to exactly one tier")
     print("precision_manifest_valid=True")
     for name in ("kernel", "short_sequence", "end_to_end"):
         print(f"{name}_cases={len(tiers[name])}")
