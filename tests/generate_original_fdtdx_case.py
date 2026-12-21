@@ -11,8 +11,11 @@ import os
 import struct
 from pathlib import Path
 
-os.environ.setdefault("JAX_PLATFORMS", "cpu")
-os.environ.setdefault("JAX_ENABLE_X64", "false")
+# Reference generation must be deterministic CPU execution.  ``setdefault``
+# allowed a cluster-wide JAX_PLATFORMS=cuda setting to trigger CUDA plugin
+# discovery before the explicit CPU configuration took effect.
+os.environ["JAX_PLATFORMS"] = "cpu"
+os.environ["JAX_ENABLE_X64"] = "false"
 
 import jax.numpy as jnp
 import numpy as np
