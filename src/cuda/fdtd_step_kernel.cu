@@ -125,6 +125,153 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
+// Three-dimensional tile prototype. A block covers 4 x 4 x 8 cells and
+// stages the one-cell x/y/z halo needed by the curl in shared memory. The
+// arithmetic below follows update_e_kernel/update_h_kernel in the same order.
+__device__ __forceinline__ int tile_index(int i, int j, int k, int sy, int sz) {
+  return (i * sy + j) * sz + k;
+}
+
+__device__ __forceinline__ int periodic_index(int x, int n) {
+  while (x < 0) x += n;
+  while (x >= n) x -= n;
+  return x;
+}
+
+__global__ void update_e_tiled_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
+                                      const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
+                                      const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
+                                      float* __restrict__ E_out, float* __restrict__ psi_out,
+                                      const float* __restrict__ src, int src_z, int plane, int time_step,
+                                      int nx, int ny, int nz, float c, float eta0) {
+  constexpr int TX = 4, TY = 4, TZ = 8;
+  constexpr int SX = TX + 1, SY = TY + 1, SZ = TZ + 1;
+  constexpr int TILE = SX * SY * SZ;
+  extern __shared__ float tile[];
+  int tid = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x + threadIdx.x;
+  int nt = blockDim.x * blockDim.y * blockDim.z;
+  for (int l = tid; l < TILE; l += nt) {
+    int lx = l / (SY * SZ), rem = l % (SY * SZ);
+    int ly = rem / SZ, lz = rem % SZ;
+    int gi = periodic_index((int)blockIdx.x * TX + lx - 1, nx);
+    int gj = periodic_index((int)blockIdx.y * TY + ly - 1, ny);
+    int gk = (int)blockIdx.z * TZ + lz - 1;
+    bool valid_z = gk >= 0 && gk < nz;
+    int qg = (gi * ny + gj) * nz + (valid_z ? gk : 0);
+    tile[l] = valid_z ? H[qg] : 0.0f;
+    tile[TILE + l] = valid_z ? H[nx * ny * nz + qg] : 0.0f;
+    tile[2 * TILE + l] = valid_z ? H[2 * nx * ny * nz + qg] : 0.0f;
+  }
+  __syncthreads();
+  int i = (int)blockIdx.x * TX + threadIdx.x;
+  int j = (int)blockIdx.y * TY + threadIdx.y;
+  int k = (int)blockIdx.z * TZ + threadIdx.z;
+  if (i >= nx || j >= ny || k >= nz) return;
+  int n = nx * ny * nz, q = (i * ny + j) * nz + k;
+  int si = threadIdx.x + 1, sj = threadIdx.y + 1, sk = threadIdx.z + 1;
+  int cur = tile_index(si, sj, sk, SY, SZ);
+  int xm = tile_index(si - 1, sj, sk, SY, SZ);
+  int ym = tile_index(si, sj - 1, sk, SY, SZ);
+  int zm = tile_index(si, sj, sk - 1, SY, SZ);
+  float h0 = tile[cur], h1 = tile[TILE + cur], h2 = tile[2 * TILE + cur];
+  float dyHz = h2 - tile[2 * TILE + ym];
+  float dzHy = h1 - tile[TILE + zm];
+  float dzHx = h0 - tile[zm];
+  float dxHz = h2 - tile[2 * TILE + xm];
+  float dxHy = h1 - tile[TILE + xm];
+  float dyHx = h0 - tile[ym];
+  float p0 = b[n + q] * psi[q] + a[n + q] * dyHz;
+  float p1 = b[2*n + q] * psi[n + q] + a[2*n + q] * dzHy;
+  float p2 = b[2*n + q] * psi[2*n + q] + a[2*n + q] * dzHx;
+  float p3 = b[q] * psi[3*n + q] + a[q] * dxHz;
+  float p4 = b[q] * psi[4*n + q] + a[q] * dxHy;
+  float p5 = b[n + q] * psi[5*n + q] + a[n + q] * dyHx;
+  psi_out[q]=p0; psi_out[n+q]=p1; psi_out[2*n+q]=p2;
+  psi_out[3*n+q]=p3; psi_out[4*n+q]=p4; psi_out[5*n+q]=p5;
+  float cx = (invk[n+q]*dyHz + p0) - (invk[2*n+q]*dzHy + p1);
+  float cy = (invk[2*n+q]*dzHx + p2) - (invk[q]*dxHz + p3);
+  float cz = (invk[q]*dxHy + p4) - (invk[n+q]*dyHx + p5);
+  float se = sigma_e[q], ie = inv_eps[q];
+  float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  se = sigma_e[n+q]; ie = inv_eps[n+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[n+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[n+q] = ev; if (src != nullptr && k == src_z) E_out[n+q] += src[(time_step*3+1)*plane + i*ny+j];
+  se = sigma_e[2*n+q]; ie = inv_eps[2*n+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[2*n+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[2*n+q] = ev; if (src != nullptr && k == src_z) E_out[2*n+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
+__global__ void update_h_tiled_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
+                                      const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
+                                      const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
+                                      float* __restrict__ H_out, float* __restrict__ psi_out,
+                                      const float* __restrict__ src, int src_z, int plane, int time_step,
+                                      int nx, int ny, int nz, float c, float eta0) {
+  constexpr int TX = 4, TY = 4, TZ = 8;
+  constexpr int SX = TX + 1, SY = TY + 1, SZ = TZ + 1;
+  constexpr int TILE = SX * SY * SZ;
+  extern __shared__ float tile[];
+  int tid = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x + threadIdx.x;
+  int nt = blockDim.x * blockDim.y * blockDim.z;
+  for (int l = tid; l < TILE; l += nt) {
+    int lx = l / (SY * SZ), rem = l % (SY * SZ);
+    int ly = rem / SZ, lz = rem % SZ;
+    int gi = periodic_index((int)blockIdx.x * TX + lx, nx);
+    int gj = periodic_index((int)blockIdx.y * TY + ly, ny);
+    int gk = (int)blockIdx.z * TZ + lz;
+    bool valid_z = gk < nz;
+    int qg = (gi * ny + gj) * nz + (valid_z ? gk : 0);
+    tile[l] = valid_z ? E[qg] : 0.0f;
+    tile[TILE + l] = valid_z ? E[nx * ny * nz + qg] : 0.0f;
+    tile[2 * TILE + l] = valid_z ? E[2 * nx * ny * nz + qg] : 0.0f;
+  }
+  __syncthreads();
+  int i = (int)blockIdx.x * TX + threadIdx.x;
+  int j = (int)blockIdx.y * TY + threadIdx.y;
+  int k = (int)blockIdx.z * TZ + threadIdx.z;
+  if (i >= nx || j >= ny || k >= nz) return;
+  int n = nx * ny * nz, q = (i * ny + j) * nz + k;
+  int si = threadIdx.x, sj = threadIdx.y, sk = threadIdx.z;
+  int cur = tile_index(si, sj, sk, SY, SZ);
+  int xp = tile_index(si + 1, sj, sk, SY, SZ);
+  int yp = tile_index(si, sj + 1, sk, SY, SZ);
+  int zp = tile_index(si, sj, sk + 1, SY, SZ);
+  float e0 = tile[cur], e1 = tile[TILE + cur], e2 = tile[2 * TILE + cur];
+  float dyEz = tile[2 * TILE + yp] - e2;
+  float dzEy = tile[TILE + zp] - e1;
+  float dzEx = tile[zp] - e0;
+  float dxEz = tile[2 * TILE + xp] - e2;
+  float dxEy = tile[TILE + xp] - e1;
+  float dyEx = tile[yp] - e0;
+  float p0 = b[4*n+q] * psi[q] + a[4*n+q] * dyEz;
+  float p1 = b[5*n+q] * psi[n+q] + a[5*n+q] * dzEy;
+  float p2 = b[5*n+q] * psi[2*n+q] + a[5*n+q] * dzEx;
+  float p3 = b[3*n+q] * psi[3*n+q] + a[3*n+q] * dxEz;
+  float p4 = b[3*n+q] * psi[4*n+q] + a[3*n+q] * dxEy;
+  float p5 = b[4*n+q] * psi[5*n+q] + a[4*n+q] * dyEx;
+  psi_out[q]=p0; psi_out[n+q]=p1; psi_out[2*n+q]=p2;
+  psi_out[3*n+q]=p3; psi_out[4*n+q]=p4; psi_out[5*n+q]=p5;
+  float cx = (invk[n+q]*dyEz + p0) - (invk[2*n+q]*dzEy + p1);
+  float cy = (invk[2*n+q]*dzEx + p2) - (invk[q]*dxEz + p3);
+  float cz = (invk[q]*dxEy + p4) - (invk[n+q]*dyEx + p5);
+  float sh = sigma_h[q], im = inv_mu[q];
+  float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  sh = sigma_h[n+q]; im = inv_mu[n+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[n+q] - c * cy * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[n+q] = hv; if (src != nullptr && k == src_z) H_out[n+q] += src[(time_step*3+1)*plane + i*ny+j];
+  sh = sigma_h[2*n+q]; im = inv_mu[2*n+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[2*n+q] - c * cz * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[2*n+q] = hv; if (src != nullptr && k == src_z) H_out[2*n+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
 // Lossless specialization used by the report benchmark. It keeps exactly the
 // same curl and CPML expressions while removing sigma and inv_mu traffic.
 __global__ void update_e_lossless_kernel(const float* H, const float* psi, const float* b,
@@ -279,7 +426,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false;
+  bool lossless = false, fast_detector = false, record_detector = false, tile3d = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -288,6 +435,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--tile3d") == 0) tile3d = true;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -316,7 +464,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--tile3d] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -437,6 +585,9 @@ int main(int argc, char** argv) {
   // changes scheduling only and leaves all arithmetic unchanged.
   constexpr int threads = 128;
   int blocks=(n+threads-1)/threads;
+  dim3 tile_block(4, 4, 8);
+  dim3 tile_grid((nx + 3) / 4, (ny + 3) / 4, (nz + 7) / 8);
+  constexpr size_t tile_shared_bytes = 3 * (5 * 5 * 9) * sizeof(float);
   auto write_checkpoint = [&](int step) -> bool {
     if (checkpoint_prefix.empty()) return true;
     std::ostringstream path;
@@ -455,11 +606,13 @@ int main(int argc, char** argv) {
   };
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
+    if (tile3d) update_e_tiled_kernel<<<tile_grid,tile_block,tile_shared_bytes>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
     else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+    if (tile3d) update_h_tiled_kernel<<<tile_grid,tile_block,tile_shared_bytes>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
     else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
@@ -484,6 +637,7 @@ int main(int argc, char** argv) {
       CUDA_OK(cudaGetLastError());
     }
   }
+  if (tile3d) std::fprintf(stderr, "tile3d=enabled block=4x4x8\n");
   CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
