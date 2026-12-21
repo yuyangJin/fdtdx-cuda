@@ -9,7 +9,7 @@ mkdir -p "${DATA}"
 
 run_case() {
   local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}" pattern="${8:-random}"
-  if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* ]]; then
+  if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* && "$name" != checkerboard_* && "$name" != sparse_* ]]; then
     return 0
   fi
   "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
