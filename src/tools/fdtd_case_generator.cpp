@@ -20,6 +20,7 @@ static void usage(const char* program) {
             << " [--source source.bin --source-steps N --source-z K]"
             << " [--source-waveform impulse|gaussian|sinusoid]"
             << " [--source-component Ex|Ey|Ez|Hx|Hy|Hz]"
+            << " [--source-profile point|uniform]"
             << " [--source-amplitude A --source-center T --source-width W --source-period P]"
             << " [--detector detector.bin --detector-steps N --monitor-z K]\n";
 }
@@ -52,6 +53,7 @@ int main(int argc, char** argv) {
   int source_steps = 0, source_z = -1, detector_steps = 0, monitor_z = -1;
   std::string source_waveform = "impulse";
   std::string source_component = "Ex";
+  std::string source_profile = "point";
   float source_amplitude = 1.0f;
   float source_center = -1.0f;
   float source_width = -1.0f;
@@ -76,6 +78,8 @@ int main(int argc, char** argv) {
       source_waveform = argv[++i];
     } else if (std::strcmp(argv[i], "--source-component") == 0 && i + 1 < argc) {
       source_component = argv[++i];
+    } else if (std::strcmp(argv[i], "--source-profile") == 0 && i + 1 < argc) {
+      source_profile = argv[++i];
     } else if (std::strcmp(argv[i], "--source-amplitude") == 0 && i + 1 < argc) {
       source_amplitude = std::strtof(argv[++i], nullptr);
     } else if (std::strcmp(argv[i], "--source-center") == 0 && i + 1 < argc) {
@@ -105,6 +109,10 @@ int main(int argc, char** argv) {
   const int source_component_id = source_component_index(source_component);
   if (source_component_id < 0) {
     std::cerr << "source component must be Ex, Ey, Ez, Hx, Hy, or Hz\n";
+    return 1;
+  }
+  if (source_profile != "point" && source_profile != "uniform") {
+    std::cerr << "source profile must be point or uniform\n";
     return 1;
   }
   if (pml_width < 0 || pml_width > nz / 2) {
@@ -259,9 +267,18 @@ int main(int argc, char** argv) {
                              static_cast<double>(step) / period;
         value = static_cast<float>(static_cast<double>(source_amplitude) * std::sin(phase));
       }
-      const std::size_t offset = static_cast<std::size_t>(step) * 3 * plane + center;
-      if (source_component_id < 3) source_e[offset + static_cast<std::size_t>(source_component_id) * plane] = value;
-      else source_h[offset + static_cast<std::size_t>(source_component_id - 3) * plane] = value;
+      const std::size_t step_offset = static_cast<std::size_t>(step) * 3 * plane;
+      const std::size_t component_offset = static_cast<std::size_t>(source_component_id % 3) * plane;
+      if (source_profile == "uniform") {
+        for (std::size_t q = 0; q < plane; ++q) {
+          if (source_component_id < 3) source_e[step_offset + component_offset + q] = value;
+          else source_h[step_offset + component_offset + q] = value;
+        }
+      } else {
+        const std::size_t q = step_offset + component_offset + center;
+        if (source_component_id < 3) source_e[q] = value;
+        else source_h[q] = value;
+      }
     }
     std::ofstream source(source_output, std::ios::binary);
     if (!source) { std::cerr << "cannot open source output: " << source_output << '\n'; return 1; }
@@ -298,7 +315,8 @@ int main(int argc, char** argv) {
   if (!source_output.empty()) std::cout << " source=" << source_output;
   if (!source_output.empty()) {
     std::cout << " source_waveform=" << source_waveform
-              << " source_component=" << source_component;
+              << " source_component=" << source_component
+              << " source_profile=" << source_profile;
   }
   if (!detector_output.empty()) std::cout << " detector=" << detector_output;
   std::cout << '\n';

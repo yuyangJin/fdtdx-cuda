@@ -84,12 +84,15 @@ cmp "${DATA}/${cpp_case_name}_case.bin" "${DATA}/${cpp_case_name}_roundtrip.bin"
 # The unmodified fdtdx reference consumes the exact source binary, so this
 # checks source injection and propagation without adding Python to runtime.
 for waveform in gaussian sinusoid; do
-  cpp_case_name="cpp_${waveform}_source_cpml_7x6x8_s8"
+  profile="point"
+  cpp_case_name="cpp_${waveform}_${profile}_source_cpml_7x6x8_s8"
   source_args=(--source-waveform "${waveform}" --source-amplitude 0.75)
   if [[ "${waveform}" == "gaussian" ]]; then
-    source_args+=(--source-component Ey --source-center 3 --source-width 1.2)
+    profile="uniform"
+    cpp_case_name="cpp_${waveform}_${profile}_source_cpml_7x6x8_s8"
+    source_args+=(--source-component Ey --source-profile "${profile}" --source-center 3 --source-width 1.2)
   else
-    source_args+=(--source-component Hx --source-period 5)
+    source_args+=(--source-component Hx --source-profile "${profile}" --source-period 5)
   fi
   "${ROOT}/build/fdtd_case_generator" "${DATA}/${cpp_case_name}_case.bin" 7 6 8 \
     --pattern random --pml-width 2 --seed 19 \

@@ -20,8 +20,8 @@
       "degenerate_z_8x7x1_s3",
       "cpp_cpml_7x6x8_s3",
       "cpp_source_cpml_7x6x8_s3",
-      "cpp_gaussian_source_cpml_7x6x8_s8",
-      "cpp_sinusoid_source_cpml_7x6x8_s8"
+      "cpp_gaussian_uniform_source_cpml_7x6x8_s8",
+      "cpp_sinusoid_point_source_cpml_7x6x8_s8"
     ],
     "short_sequence": [
       "random_17x13x23_1step",

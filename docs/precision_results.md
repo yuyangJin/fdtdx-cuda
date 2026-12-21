@@ -37,8 +37,8 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | degenerate_z_8x7x1_s3 | 8×7×1 | 3 | 有损 | bitwise 一致 |
 | cpp_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ 生成 CPML | bitwise 一致 |
 | cpp_source_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ CPML + plane source | bitwise 一致 |
-| cpp_gaussian_source_cpml_7x6x8_s8 | 7×6×8 | 8 | C++ Gaussian source + CPML | bitwise 一致 |
-| cpp_sinusoid_source_cpml_7x6x8_s8 | 7×6×8 | 8 | C++ sinusoid source + CPML | bitwise 一致 |
+| cpp_gaussian_uniform_source_cpml_7x6x8_s8 | 7×6×8 | 8 | C++ uniform Gaussian source + CPML | bitwise 一致 |
+| cpp_sinusoid_point_source_cpml_7x6x8_s8 | 7×6×8 | 8 | C++ point sinusoid source + CPML | bitwise 一致 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。

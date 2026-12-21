@@ -65,13 +65,14 @@ build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 8 /tmp/source.bin /tmp/dete
 
 source binary 也可以由 C++ generator 直接生成多步波形。支持 `impulse`、
 `gaussian` 和 `sinusoid`，并可选择 `Ex`、`Ey`、`Ez`、`Hx`、`Hy` 或 `Hz` 分量。
+空间 profile 支持 `point` 和 `uniform`，后者会把同一采样值写到整个 source plane。
 例如下面的命令生成 16 步 Gaussian `Ey` source。波形会写入 source binary，
 CUDA runtime 只读取这些 float32 样本，不依赖 Python 或 JAX。
 
 ```bash
 build/fdtd_case_generator /tmp/case.bin 17 13 23 \
   --source /tmp/source.bin --source-steps 16 --source-z 11 \
-  --source-waveform gaussian --source-component Ey \
+  --source-waveform gaussian --source-component Ey --source-profile uniform \
   --source-amplitude 0.75 --source-center 6 --source-width 2
 build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 16 /tmp/source.bin
 ```
