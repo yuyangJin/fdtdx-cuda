@@ -22,3 +22,6 @@ run_case random_17x13x23_s16 17 13 23 16 20261221
 run_case lossless_19x11x17_s16 19 11 17 16 20261221 --lossless
 run_case random_23x17x31_s4 23 17 31 4 7
 run_case lossless_11x9x15_s2 11 9 15 2 99 --lossless
+run_case seed_3_13x15x19_s3 13 15 19 3 3
+run_case seed_41_15x10x21_s5 15 10 21 5 41
+run_case seed_777_9x14x17_s2 9 14 17 2 777 --lossless
