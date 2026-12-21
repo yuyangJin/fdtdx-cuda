@@ -46,7 +46,10 @@ fdtdx reference 比较，从而报告首次出现差异的时间步。
 `tests/generate_original_fdtdx_case.py --input CASE` 可以直接读取纯 C++
 生成的 case。它只复用输入数组，时间推进仍调用未修改 fdtdx 的
 `curl_E` 和 `curl_H`，并通过 `tests/check_reference_binary_input.sh` 检查
-二进制布局没有被 Python reference 工具重新解释或改写。
+二进制布局没有被 Python reference 工具重新解释或改写。当前 case 格式保存的是
+CPML 的 `a/b/invk`，而原始 fdtdx 接口需要 `alpha/kappa/sigma`，因此该工具会做
+一次反推。对于严格长序列 bitwise 验证，推荐额外保存原始 CPML 参数，避免把
+系数反推的舍入误差混入移植误差。
 
 同一个 reference 工具通过 `--source SOURCE` 读取 C++ 生成的 plane source，
 在原始 fdtdx 的 E/H 更新后执行 source 注入。对应的二进制路径由
