@@ -31,6 +31,21 @@ struct CaseData {
   std::vector<float> sigma_h;
 };
 
+struct SourceData {
+  GridShape shape;
+  std::int32_t steps = 0;
+  std::int32_t source_z = -1;
+  std::vector<float> source_e;
+  std::vector<float> source_h;
+};
+
+struct DetectorData {
+  GridShape shape;
+  std::int32_t steps = 0;
+  std::int32_t monitor_z = -1;
+  std::vector<float> phase;
+};
+
 std::size_t cell_count(const GridShape& shape);
 
 // Read the complete input case from an already-open binary stream.  On
@@ -45,5 +60,10 @@ bool write_state(std::ostream& output, const GridShape& shape,
                  const CaseData& state, std::string* error = nullptr);
 bool write_state_file(const std::string& path, const GridShape& shape,
                       const CaseData& state, std::string* error = nullptr);
+
+bool read_source_file(const std::string& path, SourceData& output,
+                      std::string* error = nullptr);
+bool read_detector_file(const std::string& path, DetectorData& output,
+                        std::string* error = nullptr);
 
 }  // namespace fdtdx_cuda

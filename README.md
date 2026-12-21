@@ -40,7 +40,12 @@ E/H/CPML trace，再与 CUDA 的 `--trace-cell` 输出比较。它用于定位�
 `include/fdtdx_cuda/case_io.hpp` 和 `src/host/case_io.cpp` 提供了纯 C++ 的
 case/state 读写边界。CUDA stepper 现在通过这个 API 读取完整输入并写出
 `E/H/psi_E/psi_H` 状态，二进制格式和此前版本保持一致。`tests/check_case_io.sh`
-会在不启动 GPU 的情况下验证尺寸检查、数组长度和状态文件字节布局。
+会在不启动 GPU 的情况下验证尺寸检查、数组长度、状态文件字节布局，以及
+source/detector binary 的元数据和 float32 数组长度。
+
+同一 API 还提供 `SourceData` 和 `DetectorData` 的读取函数。stepper 的 source
+注入和 detector phase 输入已经通过这些纯 C++ 函数进入运行时，source waveform
+数值本身仍由 C++ generator 写入 binary 文件。
 
 ## 构建
 

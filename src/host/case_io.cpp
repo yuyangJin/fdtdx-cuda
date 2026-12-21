@@ -98,4 +98,55 @@ bool write_state_file(const std::string& path, const GridShape& shape,
   return write_state(output, shape, state, error);
 }
 
+bool read_source_file(const std::string& path, SourceData& output,
+                      std::string* error) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return fail(error, "failed to open source");
+  SourceData candidate;
+  input.read(reinterpret_cast<char*>(&candidate.shape), sizeof(candidate.shape));
+  if (!input) return fail(error, "short source header");
+  const std::size_t cells = cell_count(candidate.shape);
+  if (cells == 0) return fail(error, "invalid source dimensions");
+  input.read(reinterpret_cast<char*>(&candidate.steps), sizeof(candidate.steps));
+  input.read(reinterpret_cast<char*>(&candidate.source_z), sizeof(candidate.source_z));
+  if (!input || candidate.steps < 0 || candidate.source_z < 0 ||
+      candidate.source_z >= candidate.shape.nz) {
+    return fail(error, "invalid source metadata");
+  }
+  const std::uint64_t plane = static_cast<std::uint64_t>(candidate.shape.nx) *
+                              static_cast<std::uint64_t>(candidate.shape.ny);
+  const std::uint64_t count = static_cast<std::uint64_t>(candidate.steps) * 3u * plane;
+  if (count > std::numeric_limits<std::size_t>::max()) return fail(error, "source is too large");
+  if (!read_exact(input, candidate.source_e, static_cast<std::size_t>(count)) ||
+      !read_exact(input, candidate.source_h, static_cast<std::size_t>(count))) {
+    return fail(error, "short source");
+  }
+  output = std::move(candidate);
+  return true;
+}
+
+bool read_detector_file(const std::string& path, DetectorData& output,
+                        std::string* error) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return fail(error, "failed to open detector");
+  DetectorData candidate;
+  input.read(reinterpret_cast<char*>(&candidate.shape), sizeof(candidate.shape));
+  if (!input) return fail(error, "short detector header");
+  const std::size_t cells = cell_count(candidate.shape);
+  if (cells == 0) return fail(error, "invalid detector dimensions");
+  input.read(reinterpret_cast<char*>(&candidate.steps), sizeof(candidate.steps));
+  input.read(reinterpret_cast<char*>(&candidate.monitor_z), sizeof(candidate.monitor_z));
+  if (!input || candidate.steps < 0 || candidate.monitor_z < 0 ||
+      candidate.monitor_z + 1 >= candidate.shape.nz) {
+    return fail(error, "invalid detector metadata");
+  }
+  const std::uint64_t count = static_cast<std::uint64_t>(candidate.steps) * 2u;
+  if (count > std::numeric_limits<std::size_t>::max()) return fail(error, "detector is too large");
+  if (!read_exact(input, candidate.phase, static_cast<std::size_t>(count))) {
+    return fail(error, "short detector");
+  }
+  output = std::move(candidate);
+  return true;
+}
+
 }  // namespace fdtdx_cuda

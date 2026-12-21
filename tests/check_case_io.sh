@@ -7,6 +7,9 @@ trap 'rm -rf "${TMP}"' EXIT
 "${CXX}" -O2 -std=c++17 -I"${ROOT}/include" \
   "${ROOT}/tests/case_io_smoke.cpp" "${ROOT}/src/host/case_io.cpp" \
   -o "${TMP}/case_io_smoke"
+"${CXX}" -O2 -std=c++17 -I"${ROOT}/include" \
+  "${ROOT}/tests/aux_io_smoke.cpp" "${ROOT}/src/host/case_io.cpp" \
+  -o "${TMP}/aux_io_smoke"
 "${TMP}/case_io_smoke" \
   "${ROOT}/tests/data/random_17x13x23_s16_case.bin" "${TMP}/state.bin"
 "${CONDA_PREFIX:-/usr}/bin/python3" - "${ROOT}/tests/data/random_17x13x23_s16_case.bin" "${TMP}/state.bin" <<'PY'
@@ -22,3 +25,4 @@ if len(state) != expected or state != case[:expected]:
     raise SystemExit('case_io output does not match state prefix')
 print(f'case_io_smoke_passed=true bytes={len(state)}')
 PY
+"${TMP}/aux_io_smoke" "${TMP}/source.bin" "${TMP}/detector.bin"
