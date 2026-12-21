@@ -8,6 +8,11 @@ echo "precision_git_branch=$(git -C "${ROOT}" branch --show-current)"
 "${ROOT}/tests/check_coefficients.sh"
 "${ROOT}/tests/check_cpp_generator.sh"
 "${ROOT}/tests/check_generator_hash.sh"
+CPP_STEPPER="${ROOT}/build/fdtd_cpp_stepper_smoke"
+if [[ ! -x "${CPP_STEPPER}" ]]; then
+  echo "missing ${CPP_STEPPER}. Build with make before running the GPU suite." >&2
+  exit 1
+fi
 PY="${CONDA_PREFIX}/bin/python"
 BIN="${ROOT}/build/fdtd_step_kernel"
 DATA="${ROOT}/tests/data"
@@ -124,6 +129,26 @@ run_case cpml_two_sided_23x17x31_16step 23 17 31 16 7
 run_case source_plane_23x17x31_16step 23 17 31 16 8 "" impulse
 run_case checkerboard_9x8x11_4step 9 8 11 4 9 "" checkerboard
 run_case sparse_9x8x11_4step 9 8 11 4 10 "" sparse
+
+# Exercise the reusable pure C++/CUDA object API with both source and detector
+# data. The CLI and object API must produce byte-identical state and phasor
+# output for the same input. The CLI output is separately compared to the
+# unmodified fdtdx reference by the detector regression.
+api_tmp="$(mktemp -d "${TMPDIR:-/tmp}/fdtdx-cpp-stepper.XXXXXX")"
+trap 'rm -rf "${api_tmp}"' EXIT
+"${ROOT}/build/fdtd_case_generator" "${api_tmp}/case.bin" 9 8 11 \
+  --pattern random --seed 41 --pml-width 2 \
+  --source "${api_tmp}/source.bin" --source-steps 8 --source-z 4 \
+  --source-waveform gaussian --source-component Ey --source-profile uniform \
+  --source-amplitude 0.75 --source-center 3 --source-width 1.5 \
+  --detector "${api_tmp}/detector.bin" --detector-steps 8 --monitor-z 5
+"${CPP_STEPPER}" "${api_tmp}/case.bin" "${api_tmp}/object.bin" 8 \
+  "${api_tmp}/source.bin" "${api_tmp}/detector.bin"
+"${BIN}" "${api_tmp}/case.bin" "${api_tmp}/cli.bin" 8 \
+  "${api_tmp}/source.bin" "${api_tmp}/detector.bin"
+cmp "${api_tmp}/object.bin" "${api_tmp}/cli.bin"
+cmp "${api_tmp}/object.bin.phasor" "${api_tmp}/cli.bin.phasor"
+echo "cpp_stepper_source_detector_bitwise_equal=true"
 
 # Detector paths share the same FDTD state update.  Keep this regression in the
 # main suite so serial, fast, and record reductions are checked together.

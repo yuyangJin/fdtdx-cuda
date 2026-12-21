@@ -1,0 +1,451 @@
+#include "fdtdx_cuda/cuda_stepper.hpp"
+#include "fdtd_kernels.cuh"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <utility>
+
+namespace fdtdx_cuda {
+namespace {
+
+constexpr float kC = 0.99f / 1.7320508075688772f;
+constexpr float kEta0 = 376.730313668f;
+
+bool fail(std::string* error, const char* message) {
+  if (error != nullptr) *error = message;
+  return false;
+}
+
+bool cuda_fail(cudaError_t status, const char* operation, std::string* error) {
+  if (status == cudaSuccess) return true;
+  if (error != nullptr) {
+    *error = std::string(operation) + ": " + cudaGetErrorString(status);
+  }
+  return false;
+}
+
+bool check_vector_size(const std::vector<float>& values, std::size_t expected,
+                       const char* name, std::string* error) {
+  if (values.size() == expected) return true;
+  if (error != nullptr) {
+    *error = std::string(name) + " has " + std::to_string(values.size()) +
+             " values, expected " + std::to_string(expected);
+  }
+  return false;
+}
+
+}  // namespace
+
+struct CudaStepper::Impl {
+  explicit Impl(CaseData initial_case, StepperOptions stepper_options)
+      : host(std::move(initial_case)), options(stepper_options) {}
+
+  ~Impl() { release(); }
+
+  CaseData host;
+  SourceData source;
+  DetectorData detector;
+  StepperOptions options;
+  GridShape shape{};
+  int n = 0;
+  int plane = 0;
+  int blocks = 0;
+  int threads = 128;
+  int pml = 0;
+  bool zero_interior_psi = false;
+  bool use_z_profile = false;
+  bool has_source = false;
+  bool has_detector = false;
+  bool is_initialized = false;
+  int step_index = 0;
+  std::vector<float> a_profile;
+  std::vector<float> b_profile;
+  std::vector<unsigned char> material_ids;
+  float material_values[256]{};
+
+  float* dE = nullptr;
+  float* dH = nullptr;
+  float* dpE = nullptr;
+  float* dpH = nullptr;
+  float* da = nullptr;
+  float* db = nullptr;
+  float* dik = nullptr;
+  float* die = nullptr;
+  float* dim = nullptr;
+  float* dse = nullptr;
+  float* dsh = nullptr;
+  float* dEo = nullptr;
+  float* dHo = nullptr;
+  float* dpEo = nullptr;
+  float* dpHo = nullptr;
+  unsigned char* d_material_id = nullptr;
+  float* dsrc_e = nullptr;
+  float* dsrc_h = nullptr;
+  float* dphase = nullptr;
+  float* dphasor = nullptr;
+  cudaStream_t stream = nullptr;
+  cudaEvent_t event_start = nullptr;
+  cudaEvent_t event_end = nullptr;
+  bool timing_started = false;
+
+  void release() noexcept {
+    if (stream != nullptr) cudaStreamSynchronize(stream);
+    cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH);
+    cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die);
+    cudaFree(dim); cudaFree(dse); cudaFree(dsh);
+    cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo);
+    cudaFree(d_material_id); cudaFree(dsrc_e); cudaFree(dsrc_h);
+    cudaFree(dphase); cudaFree(dphasor);
+    if (event_start != nullptr) cudaEventDestroy(event_start);
+    if (event_end != nullptr) cudaEventDestroy(event_end);
+    if (stream != nullptr) cudaStreamDestroy(stream);
+    dE = dH = dpE = dpH = da = db = dik = die = dim = dse = dsh = nullptr;
+    dEo = dHo = dpEo = dpHo = dsrc_e = dsrc_h = dphase = dphasor = nullptr;
+    d_material_id = nullptr;
+    event_start = event_end = nullptr;
+    stream = nullptr;
+    is_initialized = false;
+    timing_started = false;
+  }
+
+  bool validate_case(std::string* error) {
+    shape = host.shape;
+    if (shape.nx <= 0 || shape.ny <= 0 || shape.nz <= 0) {
+      return fail(error, "case has invalid grid dimensions");
+    }
+    const std::uint64_t cells = static_cast<std::uint64_t>(shape.nx) *
+                                static_cast<std::uint64_t>(shape.ny) *
+                                static_cast<std::uint64_t>(shape.nz);
+    if (cells > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+      return fail(error, "case has too many cells for the CUDA stepper");
+    }
+    n = static_cast<int>(cells);
+    plane = shape.nx * shape.ny;
+    const std::size_t cells_size = static_cast<std::size_t>(n);
+    if (!check_vector_size(host.E, 3 * cells_size, "E", error) ||
+        !check_vector_size(host.H, 3 * cells_size, "H", error) ||
+        !check_vector_size(host.psi_E, 6 * cells_size, "psi_E", error) ||
+        !check_vector_size(host.psi_H, 6 * cells_size, "psi_H", error) ||
+        !check_vector_size(host.a, 6 * cells_size, "a", error) ||
+        !check_vector_size(host.b, 6 * cells_size, "b", error) ||
+        !check_vector_size(host.invk, 6 * cells_size, "invk", error) ||
+        !check_vector_size(host.inv_eps, 3 * cells_size, "inv_eps", error) ||
+        !check_vector_size(host.inv_mu, 3 * cells_size, "inv_mu", error) ||
+        !check_vector_size(host.sigma_e, 3 * cells_size, "sigma_e", error) ||
+        !check_vector_size(host.sigma_h, 3 * cells_size, "sigma_h", error)) {
+      return false;
+    }
+    threads = options.threads_per_block;
+    if (threads <= 0 || threads > 1024 || (threads & (threads - 1)) != 0) {
+      return fail(error, "threads_per_block must be a power of two in [1, 1024]");
+    }
+    blocks = (n + threads - 1) / threads;
+    if (options.enable_z_profile && shape.nz > MAX_PROFILE_Z) {
+      // The profile is an optimization.  A case larger than constant memory
+      // remains fully supported by the general kernel.
+      use_z_profile = false;
+    } else {
+      use_z_profile = options.enable_z_profile;
+    }
+    return true;
+  }
+
+  bool configure_profile(std::string* error) {
+    if (!use_z_profile) return true;
+    a_profile.assign(6 * shape.nz, 0.0f);
+    b_profile.assign(6 * shape.nz, 0.0f);
+    for (int component = 0; component < 6; ++component) {
+      for (int k = 0; k < shape.nz; ++k) {
+        const float a_value = host.a[static_cast<std::size_t>(component) * n + k];
+        const float b_value = host.b[static_cast<std::size_t>(component) * n + k];
+        a_profile[static_cast<std::size_t>(component) * shape.nz + k] = a_value;
+        b_profile[static_cast<std::size_t>(component) * shape.nz + k] = b_value;
+        for (int i = 0; i < shape.nx; ++i) {
+          for (int j = 0; j < shape.ny; ++j) {
+            const std::size_t q =
+                (static_cast<std::size_t>(i) * shape.ny + j) * shape.nz + k;
+            if (host.a[static_cast<std::size_t>(component) * n + q] != a_value ||
+                host.b[static_cast<std::size_t>(component) * n + q] != b_value) {
+              use_z_profile = false;
+              return true;
+            }
+          }
+        }
+      }
+    }
+    bool simple = true;
+    for (int k = 0; k < shape.nz; ++k) {
+      if (a_profile[k] != 0.0f || a_profile[shape.nz + k] != 0.0f ||
+          a_profile[3 * shape.nz + k] != 0.0f || a_profile[4 * shape.nz + k] != 0.0f ||
+          b_profile[k] != 1.0f || b_profile[shape.nz + k] != 1.0f ||
+          b_profile[3 * shape.nz + k] != 1.0f || b_profile[4 * shape.nz + k] != 1.0f) {
+        simple = false;
+      }
+    }
+    for (float value : host.invk) if (value != 1.0f) simple = false;
+    for (float value : host.inv_mu) if (value != 1.0f) simple = false;
+    for (float value : host.sigma_e) if (value != 0.0f) simple = false;
+    for (float value : host.sigma_h) if (value != 0.0f) simple = false;
+    material_ids.resize(n);
+    int material_count = 0;
+    for (int q = 0; q < n; ++q) {
+      const float value = host.inv_eps[q];
+      int id = -1;
+      for (int candidate = 0; candidate < material_count; ++candidate) {
+        if (material_values[candidate] == value) { id = candidate; break; }
+      }
+      if (id < 0) {
+        if (material_count >= 256) { simple = false; break; }
+        id = material_count;
+        material_values[material_count++] = value;
+      }
+      material_ids[q] = static_cast<unsigned char>(id);
+      if (host.inv_eps[n + q] != value || host.inv_eps[2 * n + q] != value) simple = false;
+    }
+    if (!simple) {
+      use_z_profile = false;
+      material_ids.clear();
+      return true;
+    }
+    if (!cuda_fail(cudaMemcpyToSymbol(c_a_profile, a_profile.data(),
+                                      a_profile.size() * sizeof(float)),
+                   "copy a profile", error) ||
+        !cuda_fail(cudaMemcpyToSymbol(c_b_profile, b_profile.data(),
+                                      b_profile.size() * sizeof(float)),
+                   "copy b profile", error) ||
+        !cuda_fail(cudaMemcpyToSymbol(c_inv_eps_values, material_values,
+                                      256 * sizeof(float)),
+                   "copy material profile", error)) return false;
+    return true;
+  }
+
+  void configure_pml() {
+    bool any_active = false;
+    int first_inactive = -1;
+    bool active_after_gap = false;
+    for (int k = 0; k < shape.nz / 2; ++k) {
+      bool active = false;
+      for (int component = 0; component < 6; ++component) {
+        if (host.b[static_cast<std::size_t>(component) * n + k] != 1.0f) active = true;
+      }
+      if (active) {
+        if (first_inactive >= 0) active_after_gap = true;
+        any_active = true;
+      } else if (first_inactive < 0) {
+        first_inactive = k;
+      }
+    }
+    if (any_active && first_inactive > 0 && !active_after_gap) pml = first_inactive;
+    else if (any_active) pml = -1;
+    else pml = 0;
+    zero_interior_psi = pml >= 0;
+    if (!zero_interior_psi) return;
+    for (int component = 0; component < 6 && zero_interior_psi; ++component) {
+      for (int i = 0; i < shape.nx && zero_interior_psi; ++i) {
+        for (int j = 0; j < shape.ny && zero_interior_psi; ++j) {
+          for (int k = pml; k < shape.nz - pml; ++k) {
+            const std::size_t q =
+                (static_cast<std::size_t>(i) * shape.ny + j) * shape.nz + k;
+            if (host.psi_E[static_cast<std::size_t>(component) * n + q] != 0.0f ||
+                host.psi_H[static_cast<std::size_t>(component) * n + q] != 0.0f) {
+              zero_interior_psi = false;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  bool allocate_copy(float** device, const std::vector<float>& values,
+                     const char* name, std::string* error) {
+    if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(device),
+                              values.size() * sizeof(float)), name, error)) return false;
+    if (!cuda_fail(cudaMemcpy(*device, values.data(), values.size() * sizeof(float),
+                              cudaMemcpyHostToDevice), "copy case array", error)) return false;
+    return true;
+  }
+
+  bool setup_auxiliary(std::string* error) {
+    if (has_source) {
+      if (source.shape.nx != shape.nx || source.shape.ny != shape.ny ||
+          source.shape.nz != shape.nz || source.steps < 0 || source.source_z < 0 ||
+          source.source_z >= shape.nz) return fail(error, "source shape or source_z is invalid");
+      const std::size_t source_size = static_cast<std::size_t>(source.steps) * plane * 3;
+      if (!check_vector_size(source.source_e, source_size, "source_e", error) ||
+          !check_vector_size(source.source_h, source_size, "source_h", error)) return false;
+      if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dsrc_e), source_size * sizeof(float)),
+                     "allocate source_e", error) ||
+          !cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dsrc_h), source_size * sizeof(float)),
+                     "allocate source_h", error) ||
+          !cuda_fail(cudaMemcpy(dsrc_e, source.source_e.data(), source_size * sizeof(float),
+                                cudaMemcpyHostToDevice), "copy source_e", error) ||
+          !cuda_fail(cudaMemcpy(dsrc_h, source.source_h.data(), source_size * sizeof(float),
+                                cudaMemcpyHostToDevice), "copy source_h", error)) return false;
+    }
+    if (has_detector) {
+      if (detector.shape.nx != shape.nx || detector.shape.ny != shape.ny ||
+          detector.shape.nz != shape.nz || detector.steps < 0 || detector.monitor_z < 0 ||
+          detector.monitor_z >= shape.nz) return fail(error, "detector shape or monitor_z is invalid");
+      const std::size_t phase_size = static_cast<std::size_t>(detector.steps) * 2;
+      if (!check_vector_size(detector.phase, phase_size, "detector phase", error)) return false;
+      if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphase), phase_size * sizeof(float)),
+                     "allocate detector phase", error) ||
+          !cuda_fail(cudaMemcpy(dphase, detector.phase.data(), phase_size * sizeof(float),
+                                cudaMemcpyHostToDevice), "copy detector phase", error) ||
+          !cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphasor), 4 * sizeof(float)),
+                     "allocate detector phasor", error) ||
+          !cuda_fail(cudaMemset(dphasor, 0, 4 * sizeof(float)), "clear detector phasor", error)) return false;
+    }
+    return true;
+  }
+
+  bool setup(std::string* error, const SourceData* source_data,
+             const DetectorData* detector_data) {
+    release();
+    has_source = source_data != nullptr;
+    has_detector = detector_data != nullptr;
+    if (has_source) source = *source_data;
+    if (has_detector) detector = *detector_data;
+    if (!validate_case(error) || !configure_profile(error)) return false;
+    configure_pml();
+    if (!cuda_fail(cudaStreamCreate(&stream), "create CUDA stream", error) ||
+        !cuda_fail(cudaEventCreate(&event_start), "create start event", error) ||
+        !cuda_fail(cudaEventCreate(&event_end), "create end event", error)) return false;
+    if (!allocate_copy(&dE, host.E, "allocate E", error) ||
+        !allocate_copy(&dH, host.H, "allocate H", error) ||
+        !allocate_copy(&dpE, host.psi_E, "allocate psi_E", error) ||
+        !allocate_copy(&dpH, host.psi_H, "allocate psi_H", error) ||
+        !allocate_copy(&da, host.a, "allocate a", error) ||
+        !allocate_copy(&db, host.b, "allocate b", error) ||
+        !allocate_copy(&dik, host.invk, "allocate invk", error) ||
+        !allocate_copy(&die, host.inv_eps, "allocate inv_eps", error) ||
+        !allocate_copy(&dim, host.inv_mu, "allocate inv_mu", error) ||
+        !allocate_copy(&dse, host.sigma_e, "allocate sigma_e", error) ||
+        !allocate_copy(&dsh, host.sigma_h, "allocate sigma_h", error) ||
+        !allocate_copy(&dEo, host.E, "allocate E output", error) ||
+        !allocate_copy(&dHo, host.H, "allocate H output", error) ||
+        !allocate_copy(&dpEo, host.psi_E, "allocate psi_E output", error) ||
+        !allocate_copy(&dpHo, host.psi_H, "allocate psi_H output", error)) return false;
+    if (use_z_profile) {
+      if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(&d_material_id),
+                                material_ids.size() * sizeof(unsigned char)),
+                     "allocate material ids", error) ||
+          !cuda_fail(cudaMemcpy(d_material_id, material_ids.data(),
+                                material_ids.size() * sizeof(unsigned char),
+                                cudaMemcpyHostToDevice), "copy material ids", error)) return false;
+    }
+    if (!setup_auxiliary(error)) return false;
+    step_index = 0;
+    timing_started = false;
+    is_initialized = true;
+    return true;
+  }
+
+  bool launch_step(int time_step, std::string* error) {
+    if (!is_initialized) return fail(error, "CUDA stepper is not initialized");
+    if (time_step != step_index) return fail(error, "time_step must equal the next step index");
+    if (has_source && time_step >= source.steps) return fail(error, "time_step exceeds source length");
+    if (has_detector && time_step >= detector.steps) return fail(error, "time_step exceeds detector length");
+    if (!timing_started && !cuda_fail(cudaEventRecord(event_start, stream), "record start event", error)) return false;
+    timing_started = true;
+    const int src_z = has_source ? source.source_z : -1;
+    const float* src_e = has_source ? dsrc_e : nullptr;
+    const float* src_h = has_source ? dsrc_h : nullptr;
+    cudaError_t status;
+    if (use_z_profile) {
+      update_e_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          dH, dpE, db, da, dik, dE, die, d_material_id, dse, dEo, dpEo,
+          src_e, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else {
+      update_e_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          dH, dpE, db, da, dik, dE, die, nullptr, dse, dEo, dpEo,
+          src_e, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    }
+    status = cudaGetLastError();
+    if (!cuda_fail(status, "launch E kernel", error)) return false;
+    std::swap(dE, dEo); std::swap(dpE, dpEo);
+    if (use_z_profile) {
+      update_h_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          dE, dpH, db, da, dik, dH, dim, dsh, dHo, dpHo,
+          src_h, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else {
+      update_h_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          dE, dpH, db, da, dik, dH, dim, dsh, dHo, dpHo,
+          src_h, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    }
+    status = cudaGetLastError();
+    if (!cuda_fail(status, "launch H kernel", error)) return false;
+    std::swap(dH, dHo); std::swap(dpH, dpHo);
+    if (has_detector) {
+      phasor_kernel<<<1, 1, 0, stream>>>(dE, dphasor, dphase, detector.monitor_z,
+                                        shape.nx, shape.ny, shape.nz, time_step);
+      if (!cuda_fail(cudaGetLastError(), "launch detector kernel", error)) return false;
+    }
+    ++step_index;
+    if (!cuda_fail(cudaEventRecord(event_end, stream), "record end event", error)) return false;
+    return true;
+  }
+
+  bool copy_state(CaseData& output, std::string* error) const {
+    if (!is_initialized) return fail(error, "CUDA stepper is not initialized");
+    if (!cuda_fail(cudaStreamSynchronize(stream), "synchronize state copy", error)) return false;
+    output = host;
+    if (!cuda_fail(cudaMemcpy(output.E.data(), dE, output.E.size() * sizeof(float), cudaMemcpyDeviceToHost), "copy E", error) ||
+        !cuda_fail(cudaMemcpy(output.H.data(), dH, output.H.size() * sizeof(float), cudaMemcpyDeviceToHost), "copy H", error) ||
+        !cuda_fail(cudaMemcpy(output.psi_E.data(), dpE, output.psi_E.size() * sizeof(float), cudaMemcpyDeviceToHost), "copy psi_E", error) ||
+        !cuda_fail(cudaMemcpy(output.psi_H.data(), dpH, output.psi_H.size() * sizeof(float), cudaMemcpyDeviceToHost), "copy psi_H", error)) return false;
+    return true;
+  }
+};
+
+CudaStepper::CudaStepper(CaseData initial, StepperOptions options)
+    : impl_(std::make_unique<Impl>(std::move(initial), options)) {}
+CudaStepper::~CudaStepper() = default;
+CudaStepper::CudaStepper(CudaStepper&&) noexcept = default;
+CudaStepper& CudaStepper::operator=(CudaStepper&&) noexcept = default;
+
+bool CudaStepper::initialize(const SourceData* source, const DetectorData* detector,
+                            std::string* error) {
+  return impl_->setup(error, source, detector);
+}
+bool CudaStepper::step(int time_step, std::string* error) {
+  return impl_->launch_step(time_step, error);
+}
+bool CudaStepper::run(int time_step, int steps, std::string* error) {
+  if (steps < 0) return fail(error, "steps must be non-negative");
+  if (time_step != impl_->step_index) return fail(error, "run start does not equal next step index");
+  for (int i = 0; i < steps; ++i) {
+    if (!impl_->launch_step(time_step + i, error)) return false;
+  }
+  return true;
+}
+bool CudaStepper::copy_state(CaseData& output, std::string* error) const {
+  return impl_->copy_state(output, error);
+}
+bool CudaStepper::copy_detector_phasor(std::vector<float>& output,
+                                       std::string* error) const {
+  if (!impl_->is_initialized) return fail(error, "CUDA stepper is not initialized");
+  if (!impl_->has_detector) return fail(error, "no detector was supplied");
+  if (!cuda_fail(cudaStreamSynchronize(impl_->stream), "synchronize detector", error)) return false;
+  output.resize(4);
+  return cuda_fail(cudaMemcpy(output.data(), impl_->dphasor, 4 * sizeof(float),
+                              cudaMemcpyDeviceToHost), "copy detector phasor", error);
+}
+double CudaStepper::kernel_seconds(std::string* error) const {
+  if (!impl_->is_initialized) { fail(error, "CUDA stepper is not initialized"); return -1.0; }
+  if (!impl_->timing_started) return 0.0;
+  if (!cuda_fail(cudaEventSynchronize(impl_->event_end), "synchronize timing", error)) return -1.0;
+  float milliseconds = 0.0f;
+  if (!cuda_fail(cudaEventElapsedTime(&milliseconds, impl_->event_start, impl_->event_end),
+                 "read timing", error)) return -1.0;
+  return static_cast<double>(milliseconds) / 1000.0;
+}
+bool CudaStepper::initialized() const noexcept { return impl_->is_initialized; }
+int CudaStepper::current_step() const noexcept { return impl_->step_index; }
+
+}  // namespace fdtdx_cuda

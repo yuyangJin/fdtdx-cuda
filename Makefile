@@ -5,11 +5,22 @@ CXX ?= g++
 CXXFLAGS ?= -O3 -std=c++17
 
 .PHONY: all clean
-all: build/fdtd_step_kernel build/fdtd_case_generator
+all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a
 
-build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/fdtd_kernels.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) $< build/fdtd_case_io.o -Iinclude -o $@
+
+build/cuda_stepper.o: src/cuda/cuda_stepper.cu src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/cuda_stepper.hpp include/fdtdx_cuda/case_io.hpp build/.cuda_arch_$(CUDA_ARCH)
+	@mkdir -p build
+	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude -dc $< -o $@
+
+build/libfdtd_cuda_stepper.a: build/cuda_stepper.o
+	$(NVCC) -lib $^ -o $@
+
+build/fdtd_cpp_stepper_smoke: tests/cuda_stepper_smoke.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	@mkdir -p build
+	$(NVCC) -O3 -std=c++17 $< build/libfdtd_cuda_stepper.a build/fdtd_case_io.o -Iinclude -o $@
 
 build/fdtd_case_io.o: src/host/case_io.cpp include/fdtdx_cuda/case_io.hpp
 	@mkdir -p build

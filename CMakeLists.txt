@@ -21,6 +21,21 @@ target_compile_options(fdtd_step_kernel PRIVATE
 set_target_properties(fdtd_step_kernel PROPERTIES
   CUDA_SEPARABLE_COMPILATION ON)
 
+# Reusable pure C++/CUDA object API.  This target shares the exact kernel
+# definitions with the CLI stepper but exposes them through CudaStepper rather
+# than requiring a subprocess and binary files for every run.
+add_library(fdtd_cuda_stepper STATIC src/cuda/cuda_stepper.cu)
+target_include_directories(fdtd_cuda_stepper PUBLIC include PRIVATE src/cuda)
+target_link_libraries(fdtd_cuda_stepper PUBLIC fdtd_case_io)
+target_compile_options(fdtd_cuda_stepper PRIVATE
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --fmad=false>)
+set_target_properties(fdtd_cuda_stepper PROPERTIES
+  CUDA_SEPARABLE_COMPILATION ON)
+
+add_executable(fdtd_cpp_stepper_smoke tests/cuda_stepper_smoke.cpp)
+target_include_directories(fdtd_cpp_stepper_smoke PRIVATE include)
+target_link_libraries(fdtd_cpp_stepper_smoke PRIVATE fdtd_cuda_stepper fdtd_case_io)
+
 add_executable(fdtd_case_generator src/tools/fdtd_case_generator.cpp)
 target_include_directories(fdtd_case_generator PRIVATE include)
 target_link_libraries(fdtd_case_generator PRIVATE fdtd_case_io fdtd_coefficients)

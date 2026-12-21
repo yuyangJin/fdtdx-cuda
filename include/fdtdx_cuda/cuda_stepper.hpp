@@ -1,0 +1,69 @@
+#pragma once
+
+#include "fdtdx_cuda/case_io.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fdtdx_cuda {
+
+// Runtime options for the reusable CUDA FDTD object.  The default path keeps
+// the same reference-order kernels and verified z-profile selection used by
+// fdtd_step_kernel.
+struct StepperOptions {
+  bool enable_z_profile = true;
+  int threads_per_block = 128;
+};
+
+// A pure C++/CUDA time-stepper.  Python and JAX are not part of this API or
+// its runtime dependencies.  CaseData owns the host-side initial state and
+// coefficient arrays.  Device allocations live in the opaque implementation
+// object and are released by the destructor.
+class CudaStepper {
+ public:
+  explicit CudaStepper(CaseData initial,
+                       StepperOptions options = StepperOptions{});
+  ~CudaStepper();
+
+  CudaStepper(const CudaStepper&) = delete;
+  CudaStepper& operator=(const CudaStepper&) = delete;
+  CudaStepper(CudaStepper&&) noexcept;
+  CudaStepper& operator=(CudaStepper&&) noexcept;
+
+  // Upload the case and optional source/detector data to the selected CUDA
+  // device.  A failed setup leaves the object uninitialized and writes a
+  // diagnostic to error when supplied.
+  bool initialize(const SourceData* source = nullptr,
+                  const DetectorData* detector = nullptr,
+                  std::string* error = nullptr);
+
+  // Advance exactly one E/H pair.  time_step is the zero-based source and
+  // detector sample index and must be monotonic for a given run.
+  bool step(int time_step, std::string* error = nullptr);
+
+  // Advance steps consecutive pairs beginning at time_step.
+  bool run(int time_step, int steps, std::string* error = nullptr);
+
+  // Copy the current device state back to host memory.  Coefficients are
+  // retained in the returned CaseData for convenient round trips.
+  bool copy_state(CaseData& output, std::string* error = nullptr) const;
+
+  // Return the four detector accumulators in the order Re(Ex), Im(Ex),
+  // Re(Ey), Im(Ey).  This is valid after detector-backed steps.
+  bool copy_detector_phasor(std::vector<float>& output,
+                            std::string* error = nullptr) const;
+
+  // CUDA event time for all calls since the most recent initialize, in
+  // seconds.  Synchronizes the internal stream before reading the event.
+  double kernel_seconds(std::string* error = nullptr) const;
+
+  bool initialized() const noexcept;
+  int current_step() const noexcept;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace fdtdx_cuda

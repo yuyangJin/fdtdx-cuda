@@ -61,6 +61,14 @@ phase 序列。
 simulation setup。`tests/check_coefficients.sh` 检查 z-directed CPML 的内部区域
 和 lossless 材料约束。
 
+`include/fdtdx_cuda/cuda_stepper.hpp` 提供可嵌入其他 C++ 程序的
+`CudaStepper` 对象接口。调用方把 `CaseData` 交给构造函数，通过
+`initialize` 绑定可选的 `SourceData` 和 `DetectorData`，再用 `step` 或
+`run` 推进时间步，最后用 `copy_state` 取回四组传播状态。这个接口直接
+分配 CUDA 设备内存和启动 E/H kernel，不启动子进程，也不依赖 Python/JAX。
+`build/fdtd_cpp_stepper_smoke` 是最小的纯 C++ 回归程序，验证对象 API 与
+CLI 在同一 case、source、detector 下的状态和 phasor 逐字节一致。
+
 ## 构建
 
 ```bash
