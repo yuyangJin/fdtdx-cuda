@@ -42,6 +42,17 @@ cmake -S . -B build-cmake -DCMAKE_CUDA_ARCHITECTURES=80
 cmake --build build-cmake -j
 ```
 
+同一构建还会生成纯 C++ 的 `fdtd_case_generator`。它用于创建与 CUDA
+stepper 相同布局的随机、零场、恒定场和脉冲输入，例如：
+
+```bash
+build/fdtd_case_generator /tmp/case.bin 17 13 23 --pattern impulse --seed 7
+build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 4
+```
+
+这个生成器只负责测试输入。最终 CUDA runtime 不调用它，也不依赖 Python
+或 JAX。
+
 ## 分支和提交
 
 请先阅读 `AGENTS.md`。每个移植或优化使用独立的 `feat#<issue>-<name>`

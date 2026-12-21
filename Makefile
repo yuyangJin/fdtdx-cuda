@@ -1,13 +1,19 @@
 CUDA_ARCH ?= sm_80
 NVCC ?= nvcc
 NVCCFLAGS ?= -O3 --fmad=false -arch=$(CUDA_ARCH)
+CXX ?= g++
+CXXFLAGS ?= -O3 -std=c++17
 
 .PHONY: all clean
-all: build/fdtd_step_kernel
+all: build/fdtd_step_kernel build/fdtd_case_generator
 
 build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) $< -o $@
+
+build/fdtd_case_generator: src/tools/fdtd_case_generator.cpp
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $< -o $@
 
 # Keep binaries from different GPU architectures from being silently reused.
 # The pattern target removes the previous architecture marker, so changing
