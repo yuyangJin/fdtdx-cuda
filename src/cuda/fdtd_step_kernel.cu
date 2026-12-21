@@ -330,6 +330,10 @@ int main(int argc, char** argv) {
     std::ifstream sf(positional[3], std::ios::binary); Header shdr{}; sf.read((char*)&shdr,sizeof(shdr));
     if (!sf || shdr.nx != nx || shdr.ny != ny || shdr.nz != nz) { std::fprintf(stderr, "invalid source file\n"); return 1; }
     sf.read((char*)&src_steps,sizeof(int)); sf.read((char*)&src_z,sizeof(int));
+    if (!sf || src_steps < 0 || src_steps < steps) {
+      std::fprintf(stderr, "invalid source step count\n");
+      return 1;
+    }
     src_e.resize((size_t)src_steps*3*plane); src_h.resize((size_t)src_steps*3*plane);
     sf.read((char*)src_e.data(),src_e.size()*nf); sf.read((char*)src_h.data(),src_h.size()*nf);
     if (!sf || src_steps < steps || src_z < 0 || src_z >= nz) {
@@ -342,6 +346,10 @@ int main(int argc, char** argv) {
     std::ifstream df(positional[4], std::ios::binary); Header dh{}; df.read((char*)&dh,sizeof(dh));
     if (!df || dh.nx != nx || dh.ny != ny || dh.nz != nz) { std::fprintf(stderr, "invalid detector file\n"); return 1; }
     int det_steps=0; df.read((char*)&det_steps,sizeof(int)); df.read((char*)&monitor_z,sizeof(int));
+    if (!df || det_steps < 0 || det_steps < steps) {
+      std::fprintf(stderr, "invalid detector step count\n");
+      return 1;
+    }
     phase.resize((size_t)det_steps*2); df.read((char*)phase.data(),phase.size()*nf);
     // The detector interpolation reads monitor_z + 1.  The original fdtdx
     // detector is defined on an interior z plane, so reject the last plane
