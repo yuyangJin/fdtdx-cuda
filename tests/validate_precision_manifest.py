@@ -6,6 +6,7 @@ test suite from silently losing the reference policy or a validation tier.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 
@@ -28,6 +29,13 @@ def main() -> None:
     all_cases = [case for tier in tiers.values() for case in tier]
     if len(all_cases) != len(set(all_cases)):
         raise SystemExit("precision cases must belong to exactly one tier")
+    # Kernel and short-sequence entries must correspond to an actual run_case
+    # invocation. This prevents conceptual labels from inflating coverage.
+    suite = path.with_name("run_precision_suite.sh").read_text()
+    executable = set(re.findall(r"^run_case\s+([A-Za-z0-9_]+)\s", suite, re.MULTILINE))
+    missing = sorted(set(tiers["kernel"]) - executable)
+    if missing:
+        raise SystemExit(f"kernel cases missing from run_precision_suite.sh: {missing}")
     print("precision_manifest_valid=True")
     for name in ("kernel", "short_sequence", "end_to_end"):
         print(f"{name}_cases={len(tiers[name])}")
