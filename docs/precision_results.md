@@ -56,6 +56,13 @@ srun -p octave --gres=gpu:1 bash -lc \
 数组的误差统计。`tests/data/` 是生成文件，不作为人工修改的 reference
 提交到 Git。
 
+也可以在已经分配好的 GPU 节点直接运行架构感知入口。它会读取 GPU 的
+compute capability，自动选择对应的 `sm_XX` 目标后重新编译并执行完整回归：
+
+```bash
+scripts/run_gpu_precision.sh
+```
+
 本次新增测例在 V100（`sm_70`）上实际执行。若在 A100 上运行，按上面的
 `CUDA_ARCH=sm_80` 重新编译，避免使用不匹配的 GPU 二进制。
 
