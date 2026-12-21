@@ -23,3 +23,10 @@
 
 本基线只包含 CUDA binary 的计算和文件读写时间。kernel 时间来自 CUDA
 event，wall time 由 `/usr/bin/time` 测量，两者不能混为同一指标。
+
+## FMA 开关评估
+
+曾单独编译 `nvcc -O3 -arch=sm_80` 版本进行测试。13×11×17 网格传播 100
+步时，E 最大绝对误差约 `4.33e-7`，H 最大绝对误差约 `6.68e-6`，并且
+存在非零差异元素。因此 FMA 融合不能用于当前的 bitwise 精度目标，正式
+基线继续使用 `--fmad=false`。
