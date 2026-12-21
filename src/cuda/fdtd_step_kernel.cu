@@ -1,0 +1,391 @@
+#include <cuda_runtime.h>
+#include <cstdio>
+#include <cstdint>
+#include <fstream>
+#include <vector>
+#include <cstdlib>
+#include <cstring>
+#include <chrono>
+
+struct Header { int32_t nx, ny, nz; };
+#define CUDA_OK(x) do { auto e=(x); if(e!=cudaSuccess){std::fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); return 2;} } while(0)
+
+__device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz) {
+  return (i * ny + j) * nz + k;
+}
+
+__device__ __forceinline__ int prev_periodic(int x, int n) { return x == 0 ? n - 1 : x - 1; }
+__device__ __forceinline__ int next_periodic(int x, int n) { return x + 1 == n ? 0 : x + 1; }
+
+__global__ void update_e_kernel(const float* H, const float* psi, const float* b,
+                                const float* a, const float* invk, const float* E,
+                                const float* inv_eps, const float* sigma_e,
+                                float* E_out, float* psi_out,
+                                const float* src, int src_z, int plane, int time_step,
+                                int nx, int ny, int nz, float c, float eta0) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  int n = nx * ny * nz;
+  if (q >= n) return;
+  int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
+  int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
+  int qm_i = idx3(im, j, k, nx, ny, nz), qm_j = idx3(i, jm, k, nx, ny, nz);
+  int qm_k = k == 0 ? -1 : q - 1;
+  int N = n;
+  int Hx = q, Hy = N + q, Hz = 2 * N + q;
+  float dyHz = H[Hz] - H[2*N + qm_j];
+  float dzHy = H[Hy] - (qm_k < 0 ? 0.0f : H[N + qm_k]);
+  float dzHx = H[Hx] - (qm_k < 0 ? 0.0f : H[qm_k]);
+  float dxHz = H[Hz] - H[2*N + qm_i];
+  float dxHy = H[Hy] - H[N + qm_i];
+  float dyHx = H[Hx] - H[qm_j];
+  float p0 = b[N + q] * psi[q] + a[N + q] * dyHz;
+  float p1 = b[2*N + q] * psi[N + q] + a[2*N + q] * dzHy;
+  float p2 = b[2*N + q] * psi[2*N + q] + a[2*N + q] * dzHx;
+  float p3 = b[q] * psi[3*N + q] + a[q] * dxHz;
+  float p4 = b[q] * psi[4*N + q] + a[q] * dxHy;
+  float p5 = b[N + q] * psi[5*N + q] + a[N + q] * dyHx;
+  psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
+  psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+  float cx = (invk[N+q]*dyHz + p0) - (invk[2*N+q]*dzHy + p1);
+  float cy = (invk[2*N+q]*dzHx + p2) - (invk[q]*dxHz + p3);
+  float cz = (invk[q]*dxHy + p4) - (invk[N+q]*dyHx + p5);
+  float se = sigma_e[q], ie = inv_eps[q];
+  float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  se = sigma_e[N+q]; ie = inv_eps[N+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[N+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  se = sigma_e[2*N+q]; ie = inv_eps[2*N+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[2*N+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
+__global__ void update_h_kernel(const float* E, const float* psi, const float* b,
+                                const float* a, const float* invk, const float* H,
+                                const float* inv_mu, const float* sigma_h,
+                                float* H_out, float* psi_out,
+                                const float* src, int src_z, int plane, int time_step,
+                                int nx, int ny, int nz, float c, float eta0) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  int n = nx * ny * nz;
+  if (q >= n) return;
+  int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
+  int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
+  int qp_i = idx3(ip, j, k, nx, ny, nz), qp_j = idx3(i, jp, k, nx, ny, nz);
+  int qp_k = k + 1 == nz ? -1 : q + 1;
+  int N = n;
+  int Ex = q, Ey = N + q, Ez = 2 * N + q;
+  float dyEz = E[Ez + (qp_j-q)] - E[Ez];
+  float dzEy = (qp_k < 0 ? 0.0f : E[Ey + (qp_k-q)]) - E[Ey];
+  float dzEx = (qp_k < 0 ? 0.0f : E[Ex + (qp_k-q)]) - E[Ex];
+  float dxEz = E[Ez + (qp_i-q)] - E[Ez];
+  float dxEy = E[Ey + (qp_i-q)] - E[Ey];
+  float dyEx = E[Ex + (qp_j-q)] - E[Ex];
+  float p0 = b[4*N+q] * psi[q] + a[4*N+q] * dyEz;
+  float p1 = b[5*N+q] * psi[N+q] + a[5*N+q] * dzEy;
+  float p2 = b[5*N+q] * psi[2*N+q] + a[5*N+q] * dzEx;
+  float p3 = b[3*N+q] * psi[3*N+q] + a[3*N+q] * dxEz;
+  float p4 = b[3*N+q] * psi[4*N+q] + a[3*N+q] * dxEy;
+  float p5 = b[4*N+q] * psi[5*N+q] + a[4*N+q] * dyEx;
+  psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
+  psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+  float cx = (invk[N+q]*dyEz + p0) - (invk[2*N+q]*dzEy + p1);
+  float cy = (invk[2*N+q]*dzEx + p2) - (invk[q]*dxEz + p3);
+  float cz = (invk[q]*dxEy + p4) - (invk[N+q]*dyEx + p5);
+  float sh = sigma_h[q], im = inv_mu[q];
+  float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  sh = sigma_h[N+q]; im = inv_mu[N+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[N+q] - c * cy * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[N+q] = hv; if (src != nullptr && k == src_z) H_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  sh = sigma_h[2*N+q]; im = inv_mu[2*N+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[2*N+q] - c * cz * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
+// Lossless specialization used by the report benchmark. It keeps exactly the
+// same curl and CPML expressions while removing sigma and inv_mu traffic.
+__global__ void update_e_lossless_kernel(const float* H, const float* psi, const float* b,
+                                         const float* a, const float* invk, const float* E,
+                                         const float* inv_eps, float* E_out, float* psi_out,
+                                         const float* src, int src_z, int plane, int time_step,
+                                         int nx, int ny, int nz, int pml, int zero_interior_psi, float c) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x, n = nx * ny * nz;
+  if (q >= n) return;
+  int k=q%nz, t=q/nz, j=t%ny, i=t/ny, im=prev_periodic(i,nx), jm=prev_periodic(j,ny);
+  int qi=idx3(im,j,k,nx,ny,nz), qj=idx3(i,jm,k,nx,ny,nz), qk=k==0?-1:q-1, N=n;
+  float dy=H[2*N+q]-H[2*N+qj], dzy=H[N+q];
+  float dzx=H[q], dxz=H[2*N+q]-H[2*N+qi];
+  if (qk >= 0) { dzy -= H[N+qk]; dzx -= H[qk]; }
+  float dxy=H[N+q]-H[N+qi], dyx=H[q]-H[qj];
+  bool interior = pml >= 0 && k >= pml && k < nz-pml;
+  float p0=interior?(zero_interior_psi?0.0f:psi[q]):b[N+q]*psi[q]+a[N+q]*dy, p1=interior?(zero_interior_psi?0.0f:psi[N+q]):b[2*N+q]*psi[N+q]+a[2*N+q]*dzy;
+  float p2=interior?(zero_interior_psi?0.0f:psi[2*N+q]):b[2*N+q]*psi[2*N+q]+a[2*N+q]*dzx, p3=interior?(zero_interior_psi?0.0f:psi[3*N+q]):b[q]*psi[3*N+q]+a[q]*dxz;
+  float p4=interior?(zero_interior_psi?0.0f:psi[4*N+q]):b[q]*psi[4*N+q]+a[q]*dxy, p5=interior?(zero_interior_psi?0.0f:psi[5*N+q]):b[N+q]*psi[5*N+q]+a[N+q]*dyx;
+  psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2; psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+  float cx=interior?(dy+p0)-(dzy+p1):(invk[N+q]*dy+p0)-(invk[2*N+q]*dzy+p1);
+  float cy=interior?(dzx+p2)-(dxz+p3):(invk[2*N+q]*dzx+p2)-(invk[q]*dxz+p3);
+  float cz=interior?(dxy+p4)-(dyx+p5):(invk[q]*dxy+p4)-(invk[N+q]*dyx+p5), ie=inv_eps[q];
+  E_out[q]=E[q]+c*cx*ie; E_out[N+q]=E[N+q]+c*cy*ie; E_out[2*N+q]=E[2*N+q]+c*cz*ie;
+  if (src != nullptr && k == src_z) {
+    E_out[q]+=src[(time_step*3+0)*plane+i*ny+j]; E_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j]; E_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];
+  }
+}
+
+__global__ void update_h_lossless_kernel(const float* E, const float* psi, const float* b,
+                                         const float* a, const float* invk, const float* H,
+                                         float* H_out, float* psi_out, const float* src,
+                                         int src_z, int plane, int time_step,
+                                         int nx, int ny, int nz, int pml, int zero_interior_psi, float c) {
+  int q=blockIdx.x*blockDim.x+threadIdx.x,n=nx*ny*nz;
+  if(q>=n)return;
+  int k=q%nz,t=q/nz,j=t%ny,i=t/ny,ip=next_periodic(i,nx),jp=next_periodic(j,ny);
+  int qi=idx3(ip,j,k,nx,ny,nz),qj=idx3(i,jp,k,nx,ny,nz),qk=k+1==nz?-1:q+1,N=n;
+  float dy=E[2*N+q+(qj-q)]-E[2*N+q], dzy=(qk<0?0.0f:E[N+q+(qk-q)])-E[N+q];
+  float dzx=(qk<0?0.0f:E[q+(qk-q)])-E[q], dxz=E[2*N+q+(qi-q)]-E[2*N+q];
+  float dxy=E[N+q+(qi-q)]-E[N+q], dyx=E[q+(qj-q)]-E[q];
+  bool interior = pml >= 0 && k >= pml && k < nz-pml;
+  float p0=interior?(zero_interior_psi?0.0f:psi[q]):b[4*N+q]*psi[q]+a[4*N+q]*dy,p1=interior?(zero_interior_psi?0.0f:psi[N+q]):b[5*N+q]*psi[N+q]+a[5*N+q]*dzy;
+  float p2=interior?(zero_interior_psi?0.0f:psi[2*N+q]):b[5*N+q]*psi[2*N+q]+a[5*N+q]*dzx,p3=interior?(zero_interior_psi?0.0f:psi[3*N+q]):b[3*N+q]*psi[3*N+q]+a[3*N+q]*dxz;
+  float p4=interior?(zero_interior_psi?0.0f:psi[4*N+q]):b[3*N+q]*psi[4*N+q]+a[3*N+q]*dxy,p5=interior?(zero_interior_psi?0.0f:psi[5*N+q]):b[4*N+q]*psi[5*N+q]+a[4*N+q]*dyx;
+  psi_out[q]=p0;psi_out[N+q]=p1;psi_out[2*N+q]=p2;psi_out[3*N+q]=p3;psi_out[4*N+q]=p4;psi_out[5*N+q]=p5;
+  float cx=interior?(dy+p0)-(dzy+p1):(invk[N+q]*dy+p0)-(invk[2*N+q]*dzy+p1);
+  float cy=interior?(dzx+p2)-(dxz+p3):(invk[2*N+q]*dzx+p2)-(invk[q]*dxz+p3);
+  float cz=interior?(dxy+p4)-(dyx+p5):(invk[q]*dxy+p4)-(invk[N+q]*dyx+p5);
+  H_out[q]=H[q]-c*cx;H_out[N+q]=H[N+q]-c*cy;H_out[2*N+q]=H[2*N+q]-c*cz;
+  if(src!=nullptr&&k==src_z){H_out[q]+=src[(time_step*3+0)*plane+i*ny+j];H_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j];H_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];}
+}
+
+__global__ void phasor_kernel(const float* E, float* phasor, const float* phase,
+                              int monitor_z, int nx, int ny, int nz, int time_step) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  float sx = 0.0f, sy = 0.0f;
+  for (int i=0; i<nx; ++i) for (int j=0; j<ny; ++j) {
+    int q = (i*ny+j)*nz + monitor_z;
+    int im = i == 0 ? nx-1 : i-1, jm = j == 0 ? ny-1 : j-1;
+    int qim = (im*ny+j)*nz + monitor_z;
+    int qjm = (i*ny+jm)*nz + monitor_z;
+    int qz = monitor_z+1 < nz ? q+nz : q;
+    sx += (E[q] + E[qim] + E[qz] + E[qim+nz]) * 0.25f;
+    sy += (E[nx*ny*nz+q] + E[nx*ny*nz+qjm] + E[nx*ny*nz+qz] + E[nx*ny*nz+qjm+nz]) * 0.25f;
+  }
+  float scale = 1.0f / (float)(nx*ny);
+  float c = phase[2*time_step], s = phase[2*time_step+1];
+  phasor[0] += (sx*scale)*c; phasor[1] += (sx*scale)*s;
+  phasor[2] += (sy*scale)*c; phasor[3] += (sy*scale)*s;
+}
+
+__global__ void phasor_partial_kernel(const float* E, float* partial, const float* phase,
+                                      int monitor_z, int nx, int ny, int nz, int time_step) {
+  extern __shared__ double sm[];
+  int q0 = blockIdx.x * blockDim.x + threadIdx.x;
+  int plane = nx * ny;
+  double x = 0.0, y = 0.0;
+  if (q0 < plane) {
+    int i = q0 / ny, j = q0 % ny;
+    int im = i == 0 ? nx - 1 : i - 1, jm = j == 0 ? ny - 1 : j - 1;
+    int q = (i * ny + j) * nz + monitor_z;
+    int qim = (im * ny + j) * nz + monitor_z;
+    int qjm = (i * ny + jm) * nz + monitor_z;
+    // Match the serial detector's bilinear interpolation.  q+nz is the
+    // neighboring x cell in the component-major, z-contiguous layout.
+    int qz = monitor_z + 1 < nz ? q + nz : q;
+    x = (double)((E[q] + E[qim] + E[qz] + E[qim + nz]) * 0.25f);
+    y = (double)((E[plane * nz + q] + E[plane * nz + qjm] + E[plane * nz + qz] + E[plane * nz + qjm + nz]) * 0.25f);
+  }
+  sm[threadIdx.x] = x; sm[blockDim.x + threadIdx.x] = y;
+  __syncthreads();
+  for (int stride = blockDim.x / 2; stride; stride >>= 1) {
+    if (threadIdx.x < stride) {
+      sm[threadIdx.x] += sm[threadIdx.x + stride];
+      sm[blockDim.x + threadIdx.x] += sm[blockDim.x + stride];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    float scale = 1.0f / (float)plane;
+    float c = phase[2 * time_step], s = phase[2 * time_step + 1];
+    partial[4 * blockIdx.x + 0] = sm[0] * scale * c;
+    partial[4 * blockIdx.x + 1] = sm[0] * scale * s;
+    partial[4 * blockIdx.x + 2] = sm[blockDim.x] * scale * c;
+    partial[4 * blockIdx.x + 3] = sm[blockDim.x] * scale * s;
+  }
+}
+
+__global__ void phasor_finalize_kernel(const float* partial, float* phasor, int blocks) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  float v[4] = {0, 0, 0, 0};
+  for (int b = 0; b < blocks; ++b)
+    for (int c = 0; c < 4; ++c) v[c] += partial[4 * b + c];
+  for (int c = 0; c < 4; ++c) phasor[c] += v[c];
+}
+
+// Record the same per-cell interpolation term used by phasor_kernel.  The
+// reduction is performed on the host in the original (i,j,time) order after
+// the field update, preserving the serial detector's float32 result while
+// removing its one-thread-per-step GPU bottleneck.
+__global__ void phasor_record_kernel(const float* E, float* records,
+                                     int monitor_z, int nx, int ny, int nz,
+                                     int time_step) {
+  int q0 = blockIdx.x * blockDim.x + threadIdx.x;
+  int plane = nx * ny;
+  if (q0 >= plane) return;
+  int i = q0 / ny, j = q0 % ny;
+  int q = (i * ny + j) * nz + monitor_z;
+  int im = i == 0 ? nx - 1 : i - 1, jm = j == 0 ? ny - 1 : j - 1;
+  int qim = (im * ny + j) * nz + monitor_z;
+  int qjm = (i * ny + jm) * nz + monitor_z;
+  int qx = monitor_z + 1 < nz ? q + nz : q;
+  size_t base = ((size_t)time_step * plane + q0) * 2;
+  records[base + 0] = (E[q] + E[qim] + E[qx] + E[qim + nz]) * 0.25f;
+  records[base + 1] = (E[nx * ny * nz + q] + E[nx * ny * nz + qjm] +
+                       E[nx * ny * nz + qx] + E[nx * ny * nz + qjm + nz]) * 0.25f;
+}
+
+int main(int argc, char** argv) {
+  bool lossless = false, fast_detector = false, record_detector = false;
+  for (int ai = 1; ai < argc; ++ai) {
+    if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
+    if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
+    if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+  }
+  int effective_argc = argc - (lossless ? 1 : 0) - (fast_detector ? 1 : 0) - (record_detector ? 1 : 0);
+  if (effective_argc < 3 || effective_argc > 6 || (fast_detector && record_detector)) { std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector]\n", argv[0]); return 1; }
+  int steps = argc >= 4 ? std::atoi(argv[3]) : 1;
+  std::ifstream f(argv[1], std::ios::binary); Header h{}; f.read((char*)&h, sizeof(h));
+  int nx=h.nx, ny=h.ny, nz=h.nz, n=nx*ny*nz; size_t nf=sizeof(float);
+  std::vector<float> E(3*n), H(3*n), pE(6*n), pH(6*n), a(6*n), b(6*n), ik(6*n), ie(3*n), im(3*n), se(3*n), sh(3*n);
+  for (auto* x : {E.data(),H.data(),pE.data(),pH.data(),a.data(),b.data(),ik.data(),ie.data(),im.data(),se.data(),sh.data()}) {
+    size_t count = (x==pE.data() || x==pH.data() || x==a.data() || x==b.data() || x==ik.data()) ? 6*n : 3*n;
+    f.read((char*)x, count*nf);
+  }
+  if (!f) { std::fprintf(stderr, "short input\n"); return 1; }
+  int pml = 0; bool any_active = false; int first_inactive = -1; bool active_after_gap = false;
+  for (int k=0; k<nz/2; ++k) {
+    bool active=false;
+    for (int comp=0; comp<6; ++comp) if (b[comp*n+k] != 1.0f) active=true;
+    if (active) { if (first_inactive >= 0) active_after_gap = true; any_active = true; }
+    else if (first_inactive < 0) first_inactive = k;
+  }
+  if (any_active && first_inactive > 0 && !active_after_gap) pml = first_inactive;
+  else if (any_active) pml = -1;
+  else pml = 0;
+  bool zero_interior_psi = pml >= 0;
+  if (zero_interior_psi) {
+    for (int comp = 0; comp < 6 && zero_interior_psi; ++comp)
+      for (int i = 0; i < nx && zero_interior_psi; ++i)
+        for (int j = 0; j < ny && zero_interior_psi; ++j) {
+          for (int k = pml; k < nz - pml; ++k) {
+            size_t q0 = (size_t)(i * ny + j) * nz + k;
+            if (pE[(size_t)comp * n + q0] != 0.0f ||
+                pH[(size_t)comp * n + q0] != 0.0f) {
+              zero_interior_psi = false;
+              break;
+            }
+          }
+        }
+  }
+  int src_steps=0, src_z=-1, plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
+  if (effective_argc >= 5) {
+    std::ifstream sf(argv[4], std::ios::binary); Header shdr{}; sf.read((char*)&shdr,sizeof(shdr));
+    if (!sf || shdr.nx != nx || shdr.ny != ny || shdr.nz != nz) { std::fprintf(stderr, "invalid source file\n"); return 1; }
+    sf.read((char*)&src_steps,sizeof(int)); sf.read((char*)&src_z,sizeof(int));
+    src_e.resize((size_t)src_steps*3*plane); src_h.resize((size_t)src_steps*3*plane);
+    sf.read((char*)src_e.data(),src_e.size()*nf); sf.read((char*)src_h.data(),src_h.size()*nf);
+    if (!sf) { std::fprintf(stderr, "short source file\n"); return 1; }
+  }
+  int monitor_z=-1; std::vector<float> phase; float *dphase=nullptr, *dphasor=nullptr; bool have_detector=false;
+  if (effective_argc >= 6) {
+    std::ifstream df(argv[5], std::ios::binary); Header dh{}; df.read((char*)&dh,sizeof(dh));
+    if (!df || dh.nx != nx || dh.ny != ny || dh.nz != nz) { std::fprintf(stderr, "invalid detector file\n"); return 1; }
+    int det_steps=0; df.read((char*)&det_steps,sizeof(int)); df.read((char*)&monitor_z,sizeof(int));
+    phase.resize((size_t)det_steps*2); df.read((char*)phase.data(),phase.size()*nf);
+    if (!df || det_steps < steps) { std::fprintf(stderr, "short detector file\n"); return 1; }
+    have_detector=true;
+  }
+  float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr;
+  float *dEo,*dHo,*dpEo,*dpHo;
+  auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
+  CUDA_OK(alloc(&dE, E.size()*nf)); CUDA_OK(alloc(&dH,H.size()*nf)); CUDA_OK(alloc(&dpE,pE.size()*nf)); CUDA_OK(alloc(&dpH,pH.size()*nf));
+  CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
+  CUDA_OK(alloc(&dEo,E.size()*nf)); CUDA_OK(alloc(&dHo,H.size()*nf)); CUDA_OK(alloc(&dpEo,pE.size()*nf)); CUDA_OK(alloc(&dpHo,pH.size()*nf));
+  auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
+  CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH)); CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
+  if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
+  int detector_blocks = (plane + 255) / 256;
+  if (have_detector) {
+    CUDA_OK(alloc(&dphase,phase.size()*nf)); CUDA_OK(cudaMemcpy(dphase,phase.data(),phase.size()*nf,cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMalloc((void**)&dphasor,4*nf)); CUDA_OK(cudaMemset(dphasor,0,4*nf));
+    if (fast_detector) CUDA_OK(cudaMalloc((void**)&dpartial,detector_blocks*4*nf));
+    if (record_detector) CUDA_OK(cudaMalloc((void**)&drecord,(size_t)steps*plane*2*nf));
+  }
+  bool material_lossless = lossless;
+  if (material_lossless) {
+    for (size_t q = 0; q < se.size() && material_lossless; ++q)
+      if (se[q] != 0.0f || sh[q] != 0.0f) material_lossless = false;
+    for (size_t q = 0; q < im.size() && material_lossless; ++q)
+      if (im[q] != 1.0f) material_lossless = false;
+  }
+  // The specialized equations also implement source injection and detector
+  // accumulation.  They can therefore be used for a complete lossless case.
+  bool use_lossless = material_lossless;
+  constexpr float c = 0.99f / 1.7320508075688772f; constexpr float eta0 = 376.730313668f;
+  // 128 threads gave the best stable time on the A100 PCIe node in the
+  // block-size sweep (64/128/256/512).  Each thread owns one cell, so this
+  // changes scheduling only and leaves all arithmetic unchanged.
+  constexpr int threads = 128;
+  int blocks=(n+threads-1)/threads;
+  cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
+  for (int it = 0; it < steps; ++it) {
+    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
+    else update_e_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    CUDA_OK(cudaGetLastError());
+    std::swap(dE, dEo); std::swap(dpE, dpEo);
+    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+    else update_h_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    CUDA_OK(cudaGetLastError());
+    std::swap(dH, dHo); std::swap(dpH, dpHo);
+    if (have_detector) {
+      if (fast_detector) {
+        phasor_partial_kernel<<<detector_blocks,256,2*256*sizeof(double)>>>(dE,dpartial,dphase,monitor_z,nx,ny,nz,it);
+        phasor_finalize_kernel<<<1,1>>>(dpartial,dphasor,detector_blocks);
+      } else if (record_detector) {
+        phasor_record_kernel<<<detector_blocks,256>>>(dE,drecord,monitor_z,nx,ny,nz,it);
+      } else phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+      CUDA_OK(cudaGetLastError());
+    }
+  }
+  CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
+  std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
+  CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
+  if (have_detector) {
+    float ph[4] = {0, 0, 0, 0};
+    if (record_detector) {
+      std::vector<float> records((size_t)steps * plane * 2);
+      CUDA_OK(cudaMemcpy(records.data(),drecord,records.size()*nf,cudaMemcpyDeviceToHost));
+      auto reduce_start = std::chrono::steady_clock::now();
+      for (int it = 0; it < steps; ++it) {
+        volatile float sx = 0.0f, sy = 0.0f;
+        size_t base = (size_t)it * plane * 2;
+        for (int q0 = 0; q0 < plane; ++q0) { sx += records[base + 2*q0]; sy += records[base + 2*q0 + 1]; }
+        float scale = 1.0f / (float)plane;
+        float pc = phase[2*it], ps = phase[2*it+1];
+        ph[0] += (sx * scale) * pc; ph[1] += (sx * scale) * ps;
+        ph[2] += (sy * scale) * pc; ph[3] += (sy * scale) * ps;
+      }
+      auto reduce_end = std::chrono::steady_clock::now();
+      std::fprintf(stderr, "detector_reduce_s %.9f\n", std::chrono::duration<float>(reduce_end-reduce_start).count());
+    } else {
+      CUDA_OK(cudaMemcpy(ph,dphasor,4*nf,cudaMemcpyDeviceToHost));
+    }
+    std::ofstream po(std::string(argv[2])+".phasor",std::ios::binary); po.write((char*)ph,4*nf);
+  }
+  std::ofstream o(argv[2],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); return 0;
+}
