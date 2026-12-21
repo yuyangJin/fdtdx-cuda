@@ -6,6 +6,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/load_env.sh"
 
+# GPU workloads for this project must run on an A100 in the octave partition.
+# Fail early when this entrypoint is accidentally launched from a CPU partition.
+if [[ -n "${SLURM_JOB_PARTITION:-}" && "${SLURM_JOB_PARTITION}" != "octave" ]]; then
+  echo "run_gpu_precision: expected Slurm partition octave, got ${SLURM_JOB_PARTITION}" >&2
+  exit 2
+fi
+
 if [[ -z "${CUDA_ARCH:-}" ]]; then
   if ! command -v nvidia-smi >/dev/null 2>&1; then
     echo "run_gpu_precision: nvidia-smi is required on a GPU node" >&2
@@ -17,6 +24,15 @@ if [[ -z "${CUDA_ARCH:-}" ]]; then
     exit 2
   fi
   CUDA_ARCH="sm_${capability/./}"
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  gpu_name="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n1 | sed 's/[[:space:]]*$//')"
+  if [[ "${gpu_name}" != *"A100"* ]]; then
+    echo "run_gpu_precision: expected an NVIDIA A100, got ${gpu_name}" >&2
+    exit 2
+  fi
+  echo "gpu_name=${gpu_name}"
 fi
 
 echo "gpu_precision_arch=${CUDA_ARCH}"
