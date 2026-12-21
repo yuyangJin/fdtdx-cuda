@@ -16,8 +16,10 @@
    detector binary 读写，再在 `feat#32-cpp-source-detector-writer` 让 C++
    generator 复用同一组 writer，并在 `feat#33-cpp-source-waveform-api` 提供
    `SourceSpec` waveform 生成，再在 `feat#34-cpp-detector-api` 提供
-   `DetectorSpec` phase 生成）
-2. 复制 fdtdx 材料和 CPML 参数生成逻辑
+   `DetectorSpec` phase 生成，并在 `feat#35-cpp-material-cpml-api` 提供可复用的
+   CPML 和材料系数生成）
+2. 复制 fdtdx 材料和 CPML 参数生成逻辑（当前已覆盖各向同性系数生成，完整
+   fdtdx 材料对象和色散/ADE 模型仍未完成）
 3. 接入 source waveform 生成
 4. 接入 detector 和 bitwise 归约
 5. 加入自动化精度回归和 profiling

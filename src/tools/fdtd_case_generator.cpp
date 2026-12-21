@@ -1,4 +1,5 @@
 #include "fdtdx_cuda/case_io.hpp"
+#include "fdtdx_cuda/coefficients.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -149,69 +150,25 @@ int main(int argc, char** argv) {
   std::vector<float> a(auxiliary_count), b(auxiliary_count), inv_kappa(auxiliary_count);
   std::vector<float> inv_eps(field_count), inv_mu(field_count), sigma_E(field_count), sigma_H(field_count);
 
+  const Header header{nx, ny, nz};
   std::mt19937 rng(seed);
   std::uniform_real_distribution<float> field_dist(-1.0f, 1.0f);
   std::uniform_real_distribution<float> psi_dist(-0.05f, 0.05f);
-  std::uniform_real_distribution<float> alpha_dist(0.01f, 0.03f);
-  std::uniform_real_distribution<float> kappa_dist(1.0f, 1.3f);
-  std::uniform_real_distribution<float> sigma_dist(0.001f, 0.011f);
-  std::uniform_real_distribution<float> inv_eps_dist(0.7f, 1.2f);
-  std::uniform_real_distribution<float> inv_mu_dist(0.8f, 1.1f);
-  std::uniform_real_distribution<float> conductivity_dist(0.0f, 0.02f);
   for (float& value : E) value = field_dist(rng);
   for (float& value : H) value = field_dist(rng);
   for (float& value : psi_E) value = psi_dist(rng);
   for (float& value : psi_H) value = psi_dist(rng);
 
-  // These constants match SimulationConfig(resolution=5e-9, courant_factor=0.99)
-  // used by the reference-case generator.  The resulting arrays are ordinary
-  // runtime input, so the CUDA executable does not depend on this utility.
-  constexpr float c0 = 299792458.0f;
-  constexpr float eps0 = 8.8541878128e-12f;
-  constexpr float courant = 0.99f / 1.7320508075688772f;
-  constexpr float dt_over_eps0 = courant * 5.0e-9f / c0 / eps0;
-  for (std::size_t q = 0; q < auxiliary_count; ++q) {
-    const float alpha = alpha_dist(rng);
-    const float kappa = kappa_dist(rng);
-    const float sigma = sigma_dist(rng);
-    const float exponent = -dt_over_eps0 * (sigma / kappa + alpha);
-    b[q] = static_cast<float>(std::expm1(static_cast<double>(exponent)) + 1.0);
-    const float denominator = sigma + alpha * kappa;
-    a[q] = denominator == 0.0f ? 0.0f : (b[q] - 1.0f) * sigma / denominator / kappa;
-    inv_kappa[q] = 1.0f / kappa;
-  }
-  if (pml_width > 0) {
-    // Build a simple z-directed CPML profile with zero coefficients in the
-    // interior.  This is useful for exercising the same auxiliary-state
-    // layout as fdtdx without requiring Python object placement at runtime.
-    for (std::size_t cell = 0; cell < cells; ++cell) {
-      const int k = static_cast<int>(cell % static_cast<std::size_t>(nz));
-      const int distance = std::min(k, nz - 1 - k);
-      const float normalized = distance < pml_width
-          ? static_cast<float>(pml_width - distance) / static_cast<float>(pml_width)
-          : 0.0f;
-      const float profile = normalized * normalized * normalized;
-      const float sigma = 0.02f * profile;
-      const float kappa = 1.0f + 0.3f * profile;
-      const float alpha = 0.01f * profile;
-      const float exponent = -dt_over_eps0 * (sigma / kappa + alpha);
-      const float b_value = static_cast<float>(std::expm1(static_cast<double>(exponent)) + 1.0);
-      const float denominator = sigma + alpha * kappa;
-      const float a_value = denominator == 0.0f ? 0.0f :
-          (b_value - 1.0f) * sigma / denominator / kappa;
-      for (int component = 0; component < 6; ++component) {
-        const std::size_t q = static_cast<std::size_t>(component) * cells + cell;
-        a[q] = a_value;
-        b[q] = b_value;
-        inv_kappa[q] = 1.0f / kappa;
-      }
-    }
-  }
-  for (std::size_t q = 0; q < field_count; ++q) {
-    inv_eps[q] = inv_eps_dist(rng);
-    inv_mu[q] = lossless ? 1.0f : inv_mu_dist(rng);
-    sigma_E[q] = lossless ? 0.0f : conductivity_dist(rng);
-    sigma_H[q] = lossless ? 0.0f : conductivity_dist(rng);
+  // The coefficient API preserves the reference generator's RNG order and
+  // float32 equations while making material/CPML construction reusable.
+  std::string coefficient_error;
+  if (!fdtdx_cuda::generate_cpml_coefficients(header, pml_width, rng, a, b,
+                                              inv_kappa, &coefficient_error) ||
+      !fdtdx_cuda::generate_material_coefficients(header, lossless, rng, inv_eps,
+                                                  inv_mu, sigma_E, sigma_H,
+                                                  &coefficient_error)) {
+    std::cerr << coefficient_error << '\n';
+    return 1;
   }
 
   if (pattern == "zero") {
@@ -231,7 +188,6 @@ int main(int argc, char** argv) {
 
   std::ofstream file(output, std::ios::binary);
   if (!file) { std::cerr << "cannot open output: " << output << "\n"; return 1; }
-  const Header header{nx, ny, nz};
   file.write(reinterpret_cast<const char*>(&header), sizeof(header));
   auto write = [&file](const std::vector<float>& values) {
     file.write(reinterpret_cast<const char*>(values.data()),

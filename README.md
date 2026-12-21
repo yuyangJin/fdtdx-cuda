@@ -53,6 +53,11 @@ source/detector binary 的元数据和 float32 数组长度。
 CUDA runtime。`DetectorSpec` 与 `generate_detector` 以同样方式构造 detector
 phase 序列。
 
+`include/fdtdx_cuda/coefficients.hpp` 提供 CPML 与各向同性材料系数生成函数。
+它们接受调用方的 `std::mt19937`，因此可以固定随机序列并复用到对象式
+simulation setup。`tests/check_coefficients.sh` 检查 z-directed CPML 的内部区域
+和 lossless 材料约束。
+
 ## 构建
 
 ```bash
