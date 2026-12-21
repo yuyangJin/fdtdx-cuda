@@ -67,7 +67,12 @@ simulation setup。`tests/check_coefficients.sh` 检查 z-directed CPML 的内�
 `run` 推进时间步，最后用 `copy_state` 取回四组传播状态。这个接口直接
 分配 CUDA 设备内存和启动 E/H kernel，不启动子进程，也不依赖 Python/JAX。
 `build/fdtd_cpp_stepper_smoke` 是最小的纯 C++ 回归程序，验证对象 API 与
-CLI 在同一 case、source、detector 下的状态和 phasor 逐字节一致。
+CLI 在同一 case、source、detector 下的状态和 phasor 逐字节一致。对没有
+source/detector 副作用的批次，可以把 `StepperOptions::enable_cuda_graph`
+设为 true。对象 API 会捕获两个时间步的 E/H kernel，并对奇数步使用 tail
+graph。带时间索引输入的 source/detector 会自动使用普通 stream 路径。若调用
+者在同一对象上混用单步 `step` 和 Graph 批次，API 会在指针轮换后自动回退
+普通 stream，避免复用旧的 Graph 指针。
 
 ## 构建
 

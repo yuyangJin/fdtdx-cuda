@@ -90,7 +90,10 @@ struct CudaStepper::Impl {
   cudaStream_t stream = nullptr;
   cudaEvent_t event_start = nullptr;
   cudaEvent_t event_end = nullptr;
+  cudaGraphExec_t graph_pair_exec = nullptr;
+  cudaGraphExec_t graph_tail_exec = nullptr;
   bool timing_started = false;
+  bool graph_valid = false;
 
   void release() noexcept {
     if (stream != nullptr) cudaStreamSynchronize(stream);
@@ -100,6 +103,8 @@ struct CudaStepper::Impl {
     cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo);
     cudaFree(d_material_id); cudaFree(dsrc_e); cudaFree(dsrc_h);
     cudaFree(dphase); cudaFree(dphasor);
+    if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
+    if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
     if (event_start != nullptr) cudaEventDestroy(event_start);
     if (event_end != nullptr) cudaEventDestroy(event_end);
     if (stream != nullptr) cudaStreamDestroy(stream);
@@ -107,9 +112,11 @@ struct CudaStepper::Impl {
     dEo = dHo = dpEo = dpHo = dsrc_e = dsrc_h = dphase = dphasor = nullptr;
     d_material_id = nullptr;
     event_start = event_end = nullptr;
+    graph_pair_exec = graph_tail_exec = nullptr;
     stream = nullptr;
     is_initialized = false;
     timing_started = false;
+    graph_valid = false;
   }
 
   bool validate_case(std::string* error) {
@@ -304,6 +311,74 @@ struct CudaStepper::Impl {
     return true;
   }
 
+  cudaError_t enqueue_e(float* h_in, float* pe_in, float* e_in,
+                        float* e_out, float* pe_out, int time_step) {
+    const int src_z = has_source ? source.source_z : -1;
+    const float* src = has_source ? dsrc_e : nullptr;
+    if (use_z_profile) {
+      update_e_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else {
+      update_e_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          h_in, pe_in, db, da, dik, e_in, die, nullptr, dse, e_out, pe_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    }
+    return cudaGetLastError();
+  }
+
+  cudaError_t enqueue_h(float* e_in, float* ph_in, float* h_in,
+                        float* h_out, float* ph_out, int time_step) {
+    const int src_z = has_source ? source.source_z : -1;
+    const float* src = has_source ? dsrc_h : nullptr;
+    if (use_z_profile) {
+      update_h_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else {
+      update_h_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    }
+    return cudaGetLastError();
+  }
+
+  bool capture_graph(int graph_steps, cudaGraphExec_t* executable,
+                     std::string* error) {
+    cudaGraph_t graph = nullptr;
+    if (!cuda_fail(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal),
+                   "begin CUDA Graph capture", error)) return false;
+    cudaError_t status = cudaSuccess;
+    float* ge = dE;
+    float* geo = dEo;
+    float* gpe = dpE;
+    float* gpeo = dpEo;
+    float* gh = dH;
+    float* gho = dHo;
+    float* gph = dpH;
+    float* gpho = dpHo;
+    for (int s = 0; s < graph_steps && status == cudaSuccess; ++s) {
+      status = enqueue_e(gh, gpe, ge, geo, gpeo, 0);
+      std::swap(ge, geo); std::swap(gpe, gpeo);
+      if (status != cudaSuccess) break;
+      status = enqueue_h(ge, gph, gh, gho, gpho, 0);
+      std::swap(gh, gho); std::swap(gph, gpho);
+    }
+    cudaError_t end_status = cudaStreamEndCapture(stream, &graph);
+    if (status != cudaSuccess) {
+      if (graph != nullptr) cudaGraphDestroy(graph);
+      return cuda_fail(status, "capture CUDA Graph kernel", error);
+    }
+    if (!cuda_fail(end_status, "end CUDA Graph capture", error)) return false;
+    if (!cuda_fail(cudaGraphInstantiate(executable, graph, nullptr, nullptr, 0),
+                   "instantiate CUDA Graph", error)) {
+      cudaGraphDestroy(graph);
+      return false;
+    }
+    cudaGraphDestroy(graph);
+    return true;
+  }
+
   bool setup(std::string* error, const SourceData* source_data,
              const DetectorData* detector_data) {
     release();
@@ -340,6 +415,11 @@ struct CudaStepper::Impl {
                                 cudaMemcpyHostToDevice), "copy material ids", error)) return false;
     }
     if (!setup_auxiliary(error)) return false;
+    if (options.enable_cuda_graph && !has_source && !has_detector) {
+      if (!capture_graph(2, &graph_pair_exec, error) ||
+          !capture_graph(1, &graph_tail_exec, error)) return false;
+      graph_valid = true;
+    }
     step_index = 0;
     timing_started = false;
     is_initialized = true;
@@ -351,34 +431,13 @@ struct CudaStepper::Impl {
     if (time_step != step_index) return fail(error, "time_step must equal the next step index");
     if (has_source && time_step >= source.steps) return fail(error, "time_step exceeds source length");
     if (has_detector && time_step >= detector.steps) return fail(error, "time_step exceeds detector length");
+    graph_valid = false;
     if (!timing_started && !cuda_fail(cudaEventRecord(event_start, stream), "record start event", error)) return false;
     timing_started = true;
-    const int src_z = has_source ? source.source_z : -1;
-    const float* src_e = has_source ? dsrc_e : nullptr;
-    const float* src_h = has_source ? dsrc_h : nullptr;
-    cudaError_t status;
-    if (use_z_profile) {
-      update_e_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
-          dH, dpE, db, da, dik, dE, die, d_material_id, dse, dEo, dpEo,
-          src_e, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
-    } else {
-      update_e_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
-          dH, dpE, db, da, dik, dE, die, nullptr, dse, dEo, dpEo,
-          src_e, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
-    }
-    status = cudaGetLastError();
+    cudaError_t status = enqueue_e(dH, dpE, dE, dEo, dpEo, time_step);
     if (!cuda_fail(status, "launch E kernel", error)) return false;
     std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_z_profile) {
-      update_h_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
-          dE, dpH, db, da, dik, dH, dim, dsh, dHo, dpHo,
-          src_h, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
-    } else {
-      update_h_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
-          dE, dpH, db, da, dik, dH, dim, dsh, dHo, dpHo,
-          src_h, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
-    }
-    status = cudaGetLastError();
+    status = enqueue_h(dE, dpH, dH, dHo, dpHo, time_step);
     if (!cuda_fail(status, "launch H kernel", error)) return false;
     std::swap(dH, dHo); std::swap(dpH, dpHo);
     if (has_detector) {
@@ -401,6 +460,29 @@ struct CudaStepper::Impl {
         !cuda_fail(cudaMemcpy(output.psi_H.data(), dpH, output.psi_H.size() * sizeof(float), cudaMemcpyDeviceToHost), "copy psi_H", error)) return false;
     return true;
   }
+
+  bool run_graph(int steps, std::string* error) {
+    if (steps <= 0) return true;
+    if (graph_pair_exec == nullptr || graph_tail_exec == nullptr) {
+      return fail(error, "CUDA Graph path was not captured");
+    }
+    if (!timing_started && !cuda_fail(cudaEventRecord(event_start, stream),
+                                      "record start event", error)) return false;
+    timing_started = true;
+    for (int pair = 0; pair < steps / 2; ++pair) {
+      if (!cuda_fail(cudaGraphLaunch(graph_pair_exec, stream),
+                     "launch pair CUDA Graph", error)) return false;
+    }
+    if (steps % 2 != 0) {
+      if (!cuda_fail(cudaGraphLaunch(graph_tail_exec, stream),
+                     "launch tail CUDA Graph", error)) return false;
+      std::swap(dE, dEo); std::swap(dpE, dpEo);
+      std::swap(dH, dHo); std::swap(dpH, dpHo);
+      graph_valid = false;
+    }
+    step_index += steps;
+    return cuda_fail(cudaEventRecord(event_end, stream), "record end event", error);
+  }
 };
 
 CudaStepper::CudaStepper(CaseData initial, StepperOptions options)
@@ -419,6 +501,10 @@ bool CudaStepper::step(int time_step, std::string* error) {
 bool CudaStepper::run(int time_step, int steps, std::string* error) {
   if (steps < 0) return fail(error, "steps must be non-negative");
   if (time_step != impl_->step_index) return fail(error, "run start does not equal next step index");
+  if (impl_->options.enable_cuda_graph && impl_->graph_valid &&
+      !impl_->has_source && !impl_->has_detector && steps > 0) {
+    return impl_->run_graph(steps, error);
+  }
   for (int i = 0; i < steps; ++i) {
     if (!impl_->launch_step(time_step + i, error)) return false;
   }

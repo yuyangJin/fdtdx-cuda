@@ -13,6 +13,11 @@ namespace fdtdx_cuda {
 // fdtd_step_kernel.
 struct StepperOptions {
   bool enable_z_profile = true;
+  // Capture two E/H updates per graph launch when run() has no source or
+  // detector side effects.  Source/detector runs automatically use the
+  // reference-order stream path because their time-indexed inputs cannot be
+  // fixed during graph capture.
+  bool enable_cuda_graph = false;
   int threads_per_block = 128;
 };
 

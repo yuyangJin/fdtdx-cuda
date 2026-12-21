@@ -3,14 +3,15 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 int main(int argc, char** argv) {
-  if (argc < 4 || argc > 6) {
-    std::fprintf(stderr, "usage: %s case.bin output.bin steps [source.bin] [detector.bin]\n", argv[0]);
+  if (argc < 4 || argc > 7) {
+    std::fprintf(stderr, "usage: %s case.bin output.bin steps [source.bin] [detector.bin] [--cuda-graph]\n", argv[0]);
     return 2;
   }
   fdtdx_cuda::CaseData input;
@@ -23,14 +24,20 @@ int main(int argc, char** argv) {
   fdtdx_cuda::DetectorData detector;
   const fdtdx_cuda::SourceData* source_ptr = nullptr;
   const fdtdx_cuda::DetectorData* detector_ptr = nullptr;
-  if (argc >= 5) {
+  const bool use_graph = argc >= 5 && std::strcmp(argv[argc - 1], "--cuda-graph") == 0;
+  const int data_argc = use_graph ? argc - 1 : argc;
+  if (argc > 6 && !use_graph) {
+    std::fprintf(stderr, "unknown optional argument: %s\n", argv[argc - 1]);
+    return 2;
+  }
+  if (data_argc >= 5) {
     if (!fdtdx_cuda::read_source_file(argv[4], source, &error)) {
       std::fprintf(stderr, "read source failed: %s\n", error.c_str());
       return 1;
     }
     source_ptr = &source;
   }
-  if (argc >= 6) {
+  if (data_argc >= 6) {
     if (!fdtdx_cuda::read_detector_file(argv[5], detector, &error)) {
       std::fprintf(stderr, "read detector failed: %s\n", error.c_str());
       return 1;
@@ -42,7 +49,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "steps must be non-negative\n");
     return 2;
   }
-  fdtdx_cuda::CudaStepper stepper(std::move(input));
+  fdtdx_cuda::StepperOptions options;
+  options.enable_cuda_graph = use_graph;
+  fdtdx_cuda::CudaStepper stepper(std::move(input), options);
   if (!stepper.initialize(source_ptr, detector_ptr, &error) ||
       !stepper.run(0, steps, &error)) {
     std::fprintf(stderr, "stepper failed: %s\n", error.c_str());

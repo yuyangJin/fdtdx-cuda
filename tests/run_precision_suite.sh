@@ -150,6 +150,13 @@ cmp "${api_tmp}/object.bin" "${api_tmp}/cli.bin"
 cmp "${api_tmp}/object.bin.phasor" "${api_tmp}/cli.bin.phasor"
 echo "cpp_stepper_source_detector_bitwise_equal=true"
 
+# The reusable object API also exposes the graph scheduler for pure propagation
+# batches. The odd-step case exercises pair graph plus one-step tail rotation.
+"${CPP_STEPPER}" "${DATA}/random_17x13x23_case.bin" "${api_tmp}/object_graph.bin" 7 --cuda-graph
+"${BIN}" "${DATA}/random_17x13x23_case.bin" "${api_tmp}/cli_graph.bin" 7 --cuda-graph
+cmp "${api_tmp}/object_graph.bin" "${api_tmp}/cli_graph.bin"
+echo "cpp_stepper_graph_bitwise_equal=true"
+
 # Detector paths share the same FDTD state update.  Keep this regression in the
 # main suite so serial, fast, and record reductions are checked together.
 "${ROOT}/tests/run_detector_precision.sh"
