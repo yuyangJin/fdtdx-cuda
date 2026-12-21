@@ -25,3 +25,12 @@
 若 tile 版本需要改变浮点运算顺序、引入原子累加、或在边界处理上无法与
 reference 对齐，则保留通用 kernel，不把该版本计入正式 speedup。每个可行
 优化使用独立 `feat#<issue>-<name>` 分支和独立提交。
+
+## z-contiguous 布局评估结论
+
+当前 component-major、z-contiguous 布局已经让一个 warp 沿 z 方向连续访问。
+直接改成三维 `(x,y,z)` block 会使 x/y halo 在全局内存中跨越整个 z 轴，
+shared-memory 填充阶段产生非连续读取。若不同时改变数据布局或增加转置，
+三维 tile 的 halo 复用收益可能被填充开销抵消。因此 `feat#3-xyz-tile`
+分支在改变布局前不直接合入三维 tile kernel。下一步应先单独评估
+z-major 重排的代价，再决定是否进行全局布局迁移。
