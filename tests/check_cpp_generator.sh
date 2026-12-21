@@ -17,6 +17,7 @@ if [[ "${actual}" -ne "${expected}" ]]; then
   exit 1
 fi
 "${BIN}" "${tmp}/case_with_aux.bin" "${nx}" "${ny}" 6 --pattern impulse \
+  --pml-width 2 \
   --source "${tmp}/source.bin" --source-steps 3 --source-z 2 \
   --detector "${tmp}/detector.bin" --detector-steps 3 --monitor-z 2 >/dev/null
 source_expected=$((12 + 8 + 3 * 3 * nx * ny * 4 * 2))

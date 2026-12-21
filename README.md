@@ -50,6 +50,9 @@ build/fdtd_case_generator /tmp/case.bin 17 13 23 --pattern impulse --seed 7
 build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 4
 ```
 
+加入 `--pml-width 3` 可以生成 z 两端的 CPML 系数，内部网格的 auxiliary
+系数保持为无 PML 状态，便于单独检查 CPML 更新区域。
+
 它也可以生成 plane source 和 detector 配置文件。detector 平面需要留出
 `monitor_z + 1` 的插值邻居。
 

@@ -16,6 +16,7 @@ static void usage(const char* program) {
   std::cerr << "usage: " << program
             << " output.bin nx ny nz [--pattern random|zero|constant|impulse]"
             << " [--seed integer] [--lossless]"
+            << " [--pml-width W]"
             << " [--source source.bin --source-steps N --source-z K]"
             << " [--detector detector.bin --detector-steps N --monitor-z K]\n";
 }
@@ -33,6 +34,7 @@ int main(int argc, char** argv) {
   std::string pattern = "random";
   std::uint32_t seed = 20261221u;
   bool lossless = false;
+  int pml_width = 0;
   std::string source_output, detector_output;
   int source_steps = 0, source_z = -1, detector_steps = 0, monitor_z = -1;
   for (int i = 5; i < argc; ++i) {
@@ -43,6 +45,8 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
       try { seed = static_cast<std::uint32_t>(std::stoul(argv[++i])); }
       catch (...) { std::cerr << "invalid seed\n"; return 1; }
+    } else if (std::strcmp(argv[i], "--pml-width") == 0 && i + 1 < argc) {
+      pml_width = std::atoi(argv[++i]);
     } else if (std::strcmp(argv[i], "--source") == 0 && i + 1 < argc) {
       source_output = argv[++i];
     } else if (std::strcmp(argv[i], "--source-steps") == 0 && i + 1 < argc) {
@@ -61,6 +65,10 @@ int main(int argc, char** argv) {
   }
   if (pattern != "random" && pattern != "zero" && pattern != "constant" && pattern != "impulse") {
     std::cerr << "unsupported pattern: " << pattern << "\n";
+    return 1;
+  }
+  if (pml_width < 0 || pml_width > nz / 2) {
+    std::cerr << "pml width must be between zero and floor(nz/2)\n";
     return 1;
   }
   if (!source_output.empty() && (source_steps <= 0 || source_z < 0 || source_z >= nz)) {
@@ -110,6 +118,33 @@ int main(int argc, char** argv) {
     const float denominator = sigma + alpha * kappa;
     a[q] = denominator == 0.0f ? 0.0f : (b[q] - 1.0f) * sigma / denominator / kappa;
     inv_kappa[q] = 1.0f / kappa;
+  }
+  if (pml_width > 0) {
+    // Build a simple z-directed CPML profile with zero coefficients in the
+    // interior.  This is useful for exercising the same auxiliary-state
+    // layout as fdtdx without requiring Python object placement at runtime.
+    for (std::size_t cell = 0; cell < cells; ++cell) {
+      const int k = static_cast<int>(cell % static_cast<std::size_t>(nz));
+      const int distance = std::min(k, nz - 1 - k);
+      const float normalized = distance < pml_width
+          ? static_cast<float>(pml_width - distance) / static_cast<float>(pml_width)
+          : 0.0f;
+      const float profile = normalized * normalized * normalized;
+      const float sigma = 0.02f * profile;
+      const float kappa = 1.0f + 0.3f * profile;
+      const float alpha = 0.01f * profile;
+      const float exponent = -dt_over_eps0 * (sigma / kappa + alpha);
+      const float b_value = static_cast<float>(std::expm1(static_cast<double>(exponent)) + 1.0);
+      const float denominator = sigma + alpha * kappa;
+      const float a_value = denominator == 0.0f ? 0.0f :
+          (b_value - 1.0f) * sigma / denominator / kappa;
+      for (int component = 0; component < 6; ++component) {
+        const std::size_t q = static_cast<std::size_t>(component) * cells + cell;
+        a[q] = a_value;
+        b[q] = b_value;
+        inv_kappa[q] = 1.0f / kappa;
+      }
+    }
   }
   for (std::size_t q = 0; q < field_count; ++q) {
     inv_eps[q] = inv_eps_dist(rng);
@@ -181,7 +216,8 @@ int main(int argc, char** argv) {
     if (!detector) { std::cerr << "failed while writing detector output\n"; return 1; }
   }
   std::cout << "generated=" << output << " shape=" << nx << 'x' << ny << 'x' << nz
-            << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false");
+            << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false")
+            << " pml_width=" << pml_width;
   if (!source_output.empty()) std::cout << " source=" << source_output;
   if (!detector_output.empty()) std::cout << " detector=" << detector_output;
   std::cout << '\n';
