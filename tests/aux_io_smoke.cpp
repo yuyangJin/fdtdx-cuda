@@ -14,10 +14,15 @@ bool write_aux_files(const char* source_path, const char* detector_path) {
   if (!fdtdx_cuda::write_source_file(source_path, shape, steps, source_z,
                                      source, source, &error)) return false;
 
-  const int monitor_z = 2;
-  std::vector<float> phase(static_cast<std::size_t>(steps) * 2, 0.5f);
-  return fdtdx_cuda::write_detector_file(detector_path, shape, steps, monitor_z,
-                                         phase, &error);
+  fdtdx_cuda::DetectorSpec detector_spec;
+  detector_spec.shape = shape;
+  detector_spec.steps = steps;
+  detector_spec.monitor_z = 2;
+  fdtdx_cuda::DetectorData detector;
+  if (!fdtdx_cuda::generate_detector(detector_spec, detector, &error)) return false;
+  return fdtdx_cuda::write_detector_file(detector_path, detector.shape,
+                                         detector.steps, detector.monitor_z,
+                                         detector.phase, &error);
 }
 }  // namespace
 

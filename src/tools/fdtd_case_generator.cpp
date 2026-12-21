@@ -272,17 +272,16 @@ int main(int argc, char** argv) {
     }
   }
   if (!detector_output.empty()) {
-    constexpr float pi = 3.14159265358979323846f;
-    std::vector<float> phase(static_cast<std::size_t>(detector_steps) * 2);
-    for (int step = 0; step < detector_steps; ++step) {
-      const float angle = 2.0f * pi * static_cast<float>(step) /
-                          static_cast<float>(std::max(detector_steps, 1));
-      phase[2 * step] = std::cos(angle);
-      phase[2 * step + 1] = std::sin(angle);
-    }
+    fdtdx_cuda::DetectorSpec spec;
+    spec.shape = header;
+    spec.steps = detector_steps;
+    spec.monitor_z = monitor_z;
+    fdtdx_cuda::DetectorData detector_data;
     std::string detector_error;
-    if (!fdtdx_cuda::write_detector_file(detector_output, header, detector_steps,
-                                         monitor_z, phase, &detector_error)) {
+    if (!fdtdx_cuda::generate_detector(spec, detector_data, &detector_error) ||
+        !fdtdx_cuda::write_detector_file(detector_output, detector_data.shape,
+                                         detector_data.steps, detector_data.monitor_z,
+                                         detector_data.phase, &detector_error)) {
       std::cerr << detector_error << '\n';
       return 1;
     }

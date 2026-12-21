@@ -50,7 +50,8 @@ source/detector binary 的元数据和 float32 数组长度。
 `SourceSpec` 与 `generate_source` 还提供 impulse、Gaussian 和 sinusoid waveform
 的 C++ 生成接口，并支持 point/uniform plane profile、Ex/Ey/Ez/Hx/Hy/Hz 分量
 以及 amplitude、center、width、period 参数。生成结果仍以 float32 binary 交给
-CUDA runtime。
+CUDA runtime。`DetectorSpec` 与 `generate_detector` 以同样方式构造 detector
+phase 序列。
 
 ## 构建
 

@@ -109,6 +109,28 @@ bool generate_source(const SourceSpec& spec, SourceData& output,
   return true;
 }
 
+bool generate_detector(const DetectorSpec& spec, DetectorData& output,
+                       std::string* error) {
+  if (cell_count(spec.shape) == 0 || spec.steps <= 0 || spec.monitor_z < 0 ||
+      spec.monitor_z + 1 >= spec.shape.nz) {
+    return fail(error, "invalid detector specification");
+  }
+  DetectorData candidate;
+  candidate.shape = spec.shape;
+  candidate.steps = spec.steps;
+  candidate.monitor_z = spec.monitor_z;
+  candidate.phase.resize(static_cast<std::size_t>(spec.steps) * 2);
+  constexpr float pi = 3.14159265358979323846f;
+  for (int step = 0; step < spec.steps; ++step) {
+    const float angle = 2.0f * pi * static_cast<float>(step) /
+                        static_cast<float>(spec.steps);
+    candidate.phase[2 * step] = std::cos(angle);
+    candidate.phase[2 * step + 1] = std::sin(angle);
+  }
+  output = std::move(candidate);
+  return true;
+}
+
 bool read_case(std::istream& input, CaseData& output, std::string* error) {
   CaseData candidate;
   input.read(reinterpret_cast<char*>(&candidate.shape), sizeof(candidate.shape));
