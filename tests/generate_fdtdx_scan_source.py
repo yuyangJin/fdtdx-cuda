@@ -20,6 +20,7 @@ os.environ["JAX_ENABLE_X64"] = "false"
 
 import jax
 import jax.numpy as jnp
+from fdtdx.constants import c as c0, eps0
 
 HOLO = Path(os.environ.get("HOLO_ROOT", "/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO"))
 sys.path.insert(0, str(HOLO / "solver_baseline"))
@@ -31,6 +32,7 @@ def main() -> None:
     dx_nm = float(os.environ.get("HOLO_DX_NM", "5"))
     cells = int(os.environ.get("HOLO_CELLS", "1"))
     output = Path(os.environ.get("HOLO_SOURCE_OUTPUT", "tests/data/scan_source.bin"))
+    coeff_output = os.environ.get("HOLO_COEFF_OUTPUT")
     _, arrays0, _, grid, _, objects, config, _ = build(dx_nm, cells, "x", return_context=True)
     source = next(o for o in objects if type(o).__name__ == "UniformPlaneSource")
     nx, ny, nz = grid["nx"], grid["ny"], grid["nz"]
@@ -91,8 +93,30 @@ def main() -> None:
         f.write(struct.pack("2i", steps, src_z))
         src_e.tofile(f)
         src_h.tofile(f)
+    if coeff_output:
+        alpha = jnp.asarray(arrays0.alpha)
+        kappa = jnp.asarray(arrays0.kappa)
+        sigma = jnp.asarray(arrays0.sigma)
+
+        def coefficients(a, kap, sig):
+            b = jnp.expm1(
+                -config.courant_number * config.resolution / c0 / eps0 * (sig / kap + a)
+            ) + 1.0
+            aa = jnp.nan_to_num(
+                (b - 1.0) * sig / (sig + a * kap) / kap,
+                nan=0.0,
+                posinf=0.0,
+                neginf=0.0,
+            )
+            return aa, b, 1.0 / kap
+
+        coeff = jax.jit(coefficients)(alpha, kappa, sigma)
+        coeff = tuple(np.asarray(jax.block_until_ready(x), dtype=np.float32) for x in coeff)
+        np.savez(coeff_output, a=coeff[0], b=coeff[1], invk=coeff[2])
     print(f"scan_source platform={platform} shape={nx}x{ny}x{nz} steps={steps} src_z={src_z}")
     print(f"output={output}")
+    if coeff_output:
+        print(f"coefficients={coeff_output}")
 
 
 if __name__ == "__main__":
