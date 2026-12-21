@@ -56,6 +56,11 @@ event，wall time 由 `/usr/bin/time` 测量，两者不能混为同一指标。
 `15.09 s`。wall time 会受节点文件缓存和分配状态影响，因此跨运行比较时
 以 CUDA event 的 kernel 时间为主。
 
+2026-12-21 在同一 M 输入上再次运行当前 binary，得到 kernel `13.8929 s`、
+wall time `22.74 s`。这次 wall time 与此前结果差异较大，继续表明文件 I/O、
+节点状态和缓存会显著影响端到端时间。该单次复测不作为新的 speedup 声明，
+正式比较仍采用重复测量后的 kernel 时间。
+
 shared-memory 版本重新 sweep 后，1,000 步 kernel 时间分别为 64/128/256/512
 线程块的 `0.8423/0.8296/0.8305/0.8387 s`。128 线程块仍然最优。
 
