@@ -89,6 +89,12 @@ wall time `22.74 s`。这次 wall time 与此前结果差异较大，继续表�
 均值 `15.1882817 s`。`wall - kernel` 约为 `1.16–1.25 s`，包含文件 I/O、
 内存分配和进程启动开销，不能当成纯 I/O 的精确测量。
 
+完整 M source + detector 端到端复核使用同一 A100 和 16,784 步输入，采用
+`--record-detector`。本次 kernel event 为 `13.945555687 s`，主机 detector
+归约为 `0.350477785 s`，wall time 为 `46.79 s`。wall time 较短 benchmark
+更高，主要因为完整 source 和 detector 文件读写没有在 kernel-only benchmark
+中计入。
+
 shared-memory 版本重新 sweep 后，1,000 步 kernel 时间分别为 64/128/256/512
 线程块的 `0.8423/0.8296/0.8305/0.8387 s`。128 线程块仍然最优。
 

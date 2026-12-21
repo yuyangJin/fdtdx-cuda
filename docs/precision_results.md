@@ -48,7 +48,22 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 8 个 short-sequence cases 全部通过。每个 case 的 E、H、`psi_E`、`psi_H` 都是
 `array_equal=True`，最大绝对误差和最大相对误差均为 0。新增 C++ CPML 和 C++
 plane source case 也包含在这次运行中。manifest 中的 2 个端到端条目仍未在这次
-任务中执行，不能把它们写成已通过。
+套件命令中执行，不能把它们写成已通过。
+
+随后单独运行了真实 M 档端到端 source + detector 输入。该任务使用
+80×80×600、16,784 步、A100 和 `--record-detector`，CUDA kernel 时间为
+`13.945555687 s`，主机 detector 归约为 `0.350477785 s`，wall time 为
+`46.79 s`。与完整 reference 比较的结果如下。
+
+| 状态 | array_equal | max_abs | nonzero |
+|---|---|---:|---:|
+| E | false | 2.09020072e-08 | 11,518,010 |
+| H | false | 2.81775101e-08 | 11,519,572 |
+| psi_E | false | 3.69100093e-08 | 2,534,375 |
+| psi_H | false | 2.79673475e-08 | 2,534,393 |
+
+因此完整 M source 长序列仍未达到 bitwise 等价。该结果是失败证据，不能用
+短序列的逐元素一致替代。
 
 随后在同一 A100 上执行 `tests/run_stepwise_precision.sh`，6 个输入族、32 个
 时间前缀全部通过。该运行使用 `--checkpoint-prefix` 导出的每步完整状态，且
