@@ -63,6 +63,19 @@ build/fdtd_case_generator /tmp/case.bin 17 13 23 \
 build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 8 /tmp/source.bin /tmp/detector.bin
 ```
 
+source binary 也可以由 C++ generator 直接生成多步波形。支持 `impulse`、
+`gaussian` 和 `sinusoid`，并可选择 `Ex`、`Ey`、`Ez`、`Hx`、`Hy` 或 `Hz` 分量。
+例如下面的命令生成 16 步 Gaussian `Ey` source。波形会写入 source binary，
+CUDA runtime 只读取这些 float32 样本，不依赖 Python 或 JAX。
+
+```bash
+build/fdtd_case_generator /tmp/case.bin 17 13 23 \
+  --source /tmp/source.bin --source-steps 16 --source-z 11 \
+  --source-waveform gaussian --source-component Ey \
+  --source-amplitude 0.75 --source-center 6 --source-width 2
+build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 16 /tmp/source.bin
+```
+
 这个生成器只负责测试输入。最终 CUDA runtime 不调用它，也不依赖 Python
 或 JAX。
 

@@ -18,7 +18,20 @@ static void usage(const char* program) {
             << " [--seed integer] [--lossless]"
             << " [--pml-width W]"
             << " [--source source.bin --source-steps N --source-z K]"
+            << " [--source-waveform impulse|gaussian|sinusoid]"
+            << " [--source-component Ex|Ey|Ez|Hx|Hy|Hz]"
+            << " [--source-amplitude A --source-center T --source-width W --source-period P]"
             << " [--detector detector.bin --detector-steps N --monitor-z K]\n";
+}
+
+static int source_component_index(const std::string& component) {
+  if (component == "Ex") return 0;
+  if (component == "Ey") return 1;
+  if (component == "Ez") return 2;
+  if (component == "Hx") return 3;
+  if (component == "Hy") return 4;
+  if (component == "Hz") return 5;
+  return -1;
 }
 
 int main(int argc, char** argv) {
@@ -37,6 +50,12 @@ int main(int argc, char** argv) {
   int pml_width = 0;
   std::string source_output, detector_output;
   int source_steps = 0, source_z = -1, detector_steps = 0, monitor_z = -1;
+  std::string source_waveform = "impulse";
+  std::string source_component = "Ex";
+  float source_amplitude = 1.0f;
+  float source_center = -1.0f;
+  float source_width = -1.0f;
+  float source_period = -1.0f;
   for (int i = 5; i < argc; ++i) {
     if (std::strcmp(argv[i], "--lossless") == 0) {
       lossless = true;
@@ -53,6 +72,18 @@ int main(int argc, char** argv) {
       source_steps = std::atoi(argv[++i]);
     } else if (std::strcmp(argv[i], "--source-z") == 0 && i + 1 < argc) {
       source_z = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--source-waveform") == 0 && i + 1 < argc) {
+      source_waveform = argv[++i];
+    } else if (std::strcmp(argv[i], "--source-component") == 0 && i + 1 < argc) {
+      source_component = argv[++i];
+    } else if (std::strcmp(argv[i], "--source-amplitude") == 0 && i + 1 < argc) {
+      source_amplitude = std::strtof(argv[++i], nullptr);
+    } else if (std::strcmp(argv[i], "--source-center") == 0 && i + 1 < argc) {
+      source_center = std::strtof(argv[++i], nullptr);
+    } else if (std::strcmp(argv[i], "--source-width") == 0 && i + 1 < argc) {
+      source_width = std::strtof(argv[++i], nullptr);
+    } else if (std::strcmp(argv[i], "--source-period") == 0 && i + 1 < argc) {
+      source_period = std::strtof(argv[++i], nullptr);
     } else if (std::strcmp(argv[i], "--detector") == 0 && i + 1 < argc) {
       detector_output = argv[++i];
     } else if (std::strcmp(argv[i], "--detector-steps") == 0 && i + 1 < argc) {
@@ -67,12 +98,33 @@ int main(int argc, char** argv) {
     std::cerr << "unsupported pattern: " << pattern << "\n";
     return 1;
   }
+  if (source_waveform != "impulse" && source_waveform != "gaussian" && source_waveform != "sinusoid") {
+    std::cerr << "unsupported source waveform: " << source_waveform << "\n";
+    return 1;
+  }
+  const int source_component_id = source_component_index(source_component);
+  if (source_component_id < 0) {
+    std::cerr << "source component must be Ex, Ey, Ez, Hx, Hy, or Hz\n";
+    return 1;
+  }
   if (pml_width < 0 || pml_width > nz / 2) {
     std::cerr << "pml width must be between zero and floor(nz/2)\n";
     return 1;
   }
   if (!source_output.empty() && (source_steps <= 0 || source_z < 0 || source_z >= nz)) {
     std::cerr << "source requires positive steps and an in-range z plane\n";
+    return 1;
+  }
+  if (source_amplitude == 0.0f || !std::isfinite(source_amplitude)) {
+    std::cerr << "source amplitude must be finite and non-zero\n";
+    return 1;
+  }
+  if (source_width == 0.0f || (source_width > 0.0f && !std::isfinite(source_width))) {
+    std::cerr << "source width must be finite and non-zero when provided\n";
+    return 1;
+  }
+  if (source_period == 0.0f || (source_period > 0.0f && !std::isfinite(source_period))) {
+    std::cerr << "source period must be finite and non-zero when provided\n";
     return 1;
   }
   if (!detector_output.empty() &&
@@ -185,7 +237,32 @@ int main(int argc, char** argv) {
     std::vector<float> source_e(static_cast<std::size_t>(source_steps) * 3 * plane, 0.0f);
     std::vector<float> source_h(source_e.size(), 0.0f);
     const std::size_t center = static_cast<std::size_t>(nx / 2) * ny + ny / 2;
-    source_e[center] = 1.0f;
+    const float center_time = source_center >= 0.0f
+        ? source_center
+        : (source_waveform == "gaussian" ? 0.5f * static_cast<float>(source_steps - 1) : 0.0f);
+    const float width = source_width > 0.0f
+        ? source_width
+        : std::max(1.0f, static_cast<float>(source_steps) / 6.0f);
+    const float period = source_period > 0.0f
+        ? source_period
+        : std::max(2.0f, static_cast<float>(source_steps));
+    for (int step = 0; step < source_steps; ++step) {
+      float value = 0.0f;
+      if (source_waveform == "impulse") {
+        value = step == 0 ? source_amplitude : 0.0f;
+      } else if (source_waveform == "gaussian") {
+        const double normalized = (static_cast<double>(step) - center_time) / width;
+        value = static_cast<float>(static_cast<double>(source_amplitude) *
+                                   std::exp(-0.5 * normalized * normalized));
+      } else {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>(step) / period;
+        value = static_cast<float>(static_cast<double>(source_amplitude) * std::sin(phase));
+      }
+      const std::size_t offset = static_cast<std::size_t>(step) * 3 * plane + center;
+      if (source_component_id < 3) source_e[offset + static_cast<std::size_t>(source_component_id) * plane] = value;
+      else source_h[offset + static_cast<std::size_t>(source_component_id - 3) * plane] = value;
+    }
     std::ofstream source(source_output, std::ios::binary);
     if (!source) { std::cerr << "cannot open source output: " << source_output << '\n'; return 1; }
     source.write(reinterpret_cast<const char*>(&header), sizeof(header));
@@ -219,6 +296,10 @@ int main(int argc, char** argv) {
             << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false")
             << " pml_width=" << pml_width;
   if (!source_output.empty()) std::cout << " source=" << source_output;
+  if (!source_output.empty()) {
+    std::cout << " source_waveform=" << source_waveform
+              << " source_component=" << source_component;
+  }
   if (!detector_output.empty()) std::cout << " detector=" << detector_output;
   std::cout << '\n';
   return 0;
