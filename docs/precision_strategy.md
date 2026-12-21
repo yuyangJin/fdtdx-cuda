@@ -43,6 +43,11 @@ CUDA 程序支持 `--checkpoint-prefix PREFIX`。开启后每个时间步都会�
 状态文件，逐步脚本用同一初始状态的一次 CUDA 运行与各个时间前缀的原始
 fdtdx reference 比较，从而报告首次出现差异的时间步。
 
+`tests/generate_original_fdtdx_case.py --input CASE` 可以直接读取纯 C++
+生成的 case。它只复用输入数组，时间推进仍调用未修改 fdtdx 的
+`curl_E` 和 `curl_H`，并通过 `tests/check_reference_binary_input.sh` 检查
+二进制布局没有被 Python reference 工具重新解释或改写。
+
 建议至少包含以下测例：
 
 1. 全零场加随机 CPML 系数

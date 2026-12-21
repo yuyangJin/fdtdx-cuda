@@ -2,7 +2,9 @@
 
 This file intentionally imports fdtdx's original curl implementation. It must
 not import any optimized curl or CUDA implementation from this repository.
-The output format matches the first-stage CUDA state kernel.
+The output format matches the first-stage CUDA state kernel.  ``--input`` can
+reuse a case produced by the pure C++ generator while keeping the reference
+update in unmodified fdtdx.
 """
 from __future__ import annotations
 
@@ -44,8 +46,16 @@ def main() -> None:
     ap.add_argument("--pattern", choices=("random", "zero", "constant", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
+    ap.add_argument("--input", type=Path, help="read the initial state and coefficients from a C++-generated case")
     args = ap.parse_args()
-    nx, ny, nz = args.nx, args.ny, args.nz
+    binary_input = None
+    if args.input is not None:
+        binary_input = args.input.read_bytes()
+        if len(binary_input) < 12:
+            raise ValueError(f"input case is shorter than its header: {args.input}")
+        nx, ny, nz = struct.unpack_from("3i", binary_input, 0)
+    else:
+        nx, ny, nz = args.nx, args.ny, args.nz
     rng = np.random.default_rng(args.seed)
     shape = (nx, ny, nz)
     config = SimulationConfig(resolution=5e-9, time=1e-15, dtype=jnp.float32, courant_factor=0.99)
@@ -120,6 +130,30 @@ def main() -> None:
     inv_mu = np.ones_like(inv_eps) if args.lossless else rand(3, 0.8, 1.1)
     sigma_E = np.zeros_like(inv_eps) if args.lossless else rand(3, 0.0, 0.02)
     sigma_H = np.zeros_like(inv_eps) if args.lossless else rand(3, 0.0, 0.02)
+
+    if binary_input is not None:
+        # The C++ utility and CUDA runtime use component-major arrays in this
+        # fixed order.  The reference still performs all updates below with
+        # unmodified fdtdx curl_E/curl_H.
+        n = nx * ny * nz
+        offset = 12
+        loaded = []
+        for count in (3 * n, 3 * n, 6 * n, 6 * n, 6 * n, 6 * n, 6 * n,
+                      3 * n, 3 * n, 3 * n, 3 * n):
+            size = count * 4
+            if offset + size > len(binary_input):
+                raise ValueError(f"input case is truncated: {args.input}")
+            loaded.append(np.frombuffer(binary_input, dtype=np.float32,
+                                        count=count, offset=offset).copy())
+            offset += size
+        if offset != len(binary_input):
+            raise ValueError(f"input case has trailing bytes: {args.input}")
+        shapes = ((3, nx, ny, nz), (3, nx, ny, nz), (6, nx, ny, nz),
+                  (6, nx, ny, nz), (6, nx, ny, nz), (6, nx, ny, nz),
+                  (6, nx, ny, nz), (3, nx, ny, nz), (3, nx, ny, nz),
+                  (3, nx, ny, nz), (3, nx, ny, nz))
+        loaded = [value.reshape(shape) for value, shape in zip(loaded, shapes)]
+        E, H, psi_E, psi_H, a, b, invk, inv_eps, inv_mu, sigma_E, sigma_H = loaded
 
     def step(fields):
         e, h, pe, ph = fields
