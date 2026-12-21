@@ -91,3 +91,7 @@ run_case cpml_two_sided_23x17x31_16step 23 17 31 16 7
 run_case source_plane_23x17x31_16step 23 17 31 16 8 "" impulse
 run_case checkerboard_9x8x11_4step 9 8 11 4 9 "" checkerboard
 run_case sparse_9x8x11_4step 9 8 11 4 10 "" sparse
+
+# Detector paths share the same FDTD state update.  Keep this regression in the
+# main suite so serial, fast, and record reductions are checked together.
+"${ROOT}/tests/run_detector_precision.sh"
