@@ -44,11 +44,11 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 `tests/compare_state.py` 在发现任意数组不一致时返回非零退出码，因此套件的
 成功状态不会只依赖日志文本。
 
-2026-12-21 在 NVIDIA A100-PCIE-40GB 上运行精度套件。17 个 kernel cases、
-8 个 short-sequence cases 和 2 个端到端 cases 全部通过。每个 case 的 E、H、
-`psi_E`、`psi_H` 都是 `array_equal=True`，最大绝对误差和最大相对误差均为 0。
-新增 C++ CPML 和 C++ plane source case 也包含在这次运行中。逐步前缀脚本仍需
-单独运行，不能把本次完整套件结果外推到所有物理配置。
+2026-12-21 在 NVIDIA A100-PCIE-40GB 上运行精度套件。17 个 kernel cases 和
+8 个 short-sequence cases 全部通过。每个 case 的 E、H、`psi_E`、`psi_H` 都是
+`array_equal=True`，最大绝对误差和最大相对误差均为 0。新增 C++ CPML 和 C++
+plane source case 也包含在这次运行中。manifest 中的 2 个端到端条目仍未在这次
+任务中执行，不能把它们写成已通过。
 
 随后在同一 A100 上执行 `tests/run_stepwise_precision.sh`，6 个输入族、32 个
 时间前缀全部通过。该运行使用 `--checkpoint-prefix` 导出的每步完整状态，且
