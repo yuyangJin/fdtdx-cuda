@@ -134,3 +134,33 @@ spill。单点 trace kernel 使用 28 个寄存器，仅在显式请求 trace �
 量级，已经接近 A100 PCIe 的实际可用带宽。shared-memory z staging 只减少
 少量 z 邻居读取，所以实测提升约 0.8% 是合理的。更高收益需要复用更多
 x/y halo 数据，或改变时间推进和通信分解，单纯调整线程块很难达到 50–100×。
+
+## 2026-12-22 `octave` A100 复测
+
+本次任务明确使用 `srun -N 1 -n 1 -p octave --gres=gpu:a100:1`，实际设备为
+`NVIDIA A100-PCIE-40GB`。当前提交 `fix#21-fast-detector-bitwise` 的资源报告
+仍显示 E/H kernel 使用 32/40 个寄存器，spill 为 0。
+
+对完整 M 输入执行 16,784 步、重复 3 次，得到如下 CUDA event kernel 时间和
+进程 wall time。
+
+| 次数 | kernel 时间 | wall time |
+|---:|---:|---:|
+| 1 | 13.848394394 s | 15.097557504 s |
+| 2 | 13.843420029 s | 14.997186560 s |
+| 3 | 13.843228340 s | 15.006200320 s |
+| 平均 | **13.8450143 s** | **15.0336481 s** |
+
+同一输入执行 1,000 步的 block-size sweep 为。
+
+| threads/block | kernel 时间 |
+|---:|---:|
+| 64 | 0.834137559 s |
+| 128 | **0.826259255 s** |
+| 256 | 0.833884478 s |
+| 512 | 0.837308884 s |
+
+因此正式配置继续使用 128 threads/block。`--fast-detector` 在当前提交中采用
+确定性的 float32 累加顺序以保证 phasor bitwise 一致，检测器归约本身没有使用
+并行浮点归约。上述 M 规模 benchmark 未启用 detector，kernel 时间不包含该额外
+路径。
