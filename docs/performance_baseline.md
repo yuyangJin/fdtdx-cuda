@@ -164,3 +164,20 @@ x/y halo 数据，或改变时间推进和通信分解，单纯调整线程块�
 确定性的 float32 累加顺序以保证 phasor bitwise 一致，检测器归约本身没有使用
 并行浮点归约。上述 M 规模 benchmark 未启用 detector，kernel 时间不包含该额外
 路径。
+
+## Warp-shuffle z 邻居实验（分支 `feat#24-warp-shuffle`）
+
+当前 component-major 布局沿 z 方向连续，因此实验用 warp shuffle 传递 q-1 和
+q+1，只有 warp 边界和 z 边界访问 global memory。随机、CPML、退化网格和 C++
+source 测例均与普通 kernel 逐字节一致。
+
+A100 上 M 输入执行 1,000 步，三次测量如下。
+
+| 路径 | kernel 时间 |
+|---|---:|
+| 普通 kernel | 0.826799 / 0.825352 / 0.825525 s |
+| warp shuffle | 0.832634 / 0.832732 / 0.832737 s |
+
+warp shuffle 平均慢约 0.8%。当前 shared-memory z staging 已经有效地处理了
+这类邻居复用，额外的 shuffle 指令没有抵消原有路径的收益。因此该实验保留在
+独立分支中，不进入正式路径。

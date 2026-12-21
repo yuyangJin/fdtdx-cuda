@@ -125,6 +125,121 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
+// Warp-shuffle variant of the reference-order kernels. The component-major
+// layout makes q-1 and q+1 contiguous within a warp, so z neighbors can be
+// exchanged through registers. Lane 0/31 and z-boundary cells use the same
+// global-memory fallback as the original kernel. No arithmetic expression is
+// reordered.
+__global__ void update_e_shuffle_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
+                                        const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
+                                        const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
+                                        float* __restrict__ E_out, float* __restrict__ psi_out,
+                                        const float* __restrict__ src, int src_z, int plane, int time_step,
+                                        int nx, int ny, int nz, float c, float eta0) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x, n = nx * ny * nz;
+  int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
+  int lane = threadIdx.x & 31;
+  constexpr unsigned mask = 0xffffffffu;
+  float h0 = q < n ? H[q] : 0.0f;
+  float h1 = q < n ? H[n + q] : 0.0f;
+  float h2 = q < n ? H[2*n + q] : 0.0f;
+  float prev0 = __shfl_up_sync(mask, h0, 1);
+  float prev1 = __shfl_up_sync(mask, h1, 1);
+  float prev2 = __shfl_up_sync(mask, h2, 1);
+  if (k == 0 || q >= n) {
+    prev0 = prev1 = prev2 = 0.0f;
+  } else if (lane == 0) {
+    prev0 = H[q - 1]; prev1 = H[n + q - 1]; prev2 = H[2*n + q - 1];
+  }
+  if (q >= n) return;
+  int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
+  int qm_i = idx3(im, j, k, nx, ny, nz), qm_j = idx3(i, jm, k, nx, ny, nz), N = n;
+  float dyHz = h2 - H[2*N + qm_j];
+  float dzHy = h1 - prev1;
+  float dzHx = h0 - prev0;
+  float dxHz = h2 - H[2*N + qm_i];
+  float dxHy = h1 - H[N + qm_i];
+  float dyHx = h0 - H[qm_j];
+  float p0 = b[N + q] * psi[q] + a[N + q] * dyHz;
+  float p1 = b[2*N + q] * psi[N + q] + a[2*N + q] * dzHy;
+  float p2 = b[2*N + q] * psi[2*N + q] + a[2*N + q] * dzHx;
+  float p3 = b[q] * psi[3*N + q] + a[q] * dxHz;
+  float p4 = b[q] * psi[4*N + q] + a[q] * dxHy;
+  float p5 = b[N + q] * psi[5*N + q] + a[N + q] * dyHx;
+  psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
+  psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+  float cx = (invk[N+q]*dyHz + p0) - (invk[2*N+q]*dzHy + p1);
+  float cy = (invk[2*N+q]*dzHx + p2) - (invk[q]*dxHz + p3);
+  float cz = (invk[q]*dxHy + p4) - (invk[N+q]*dyHx + p5);
+  float se = sigma_e[q], ie = inv_eps[q];
+  float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  se = sigma_e[N+q]; ie = inv_eps[N+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[N+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  se = sigma_e[2*N+q]; ie = inv_eps[2*N+q];
+  f0 = 1.0f - c * se * eta0 * ie / 2.0f;
+  ev = f0 * E[2*N+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
+__global__ void update_h_shuffle_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
+                                        const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
+                                        const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
+                                        float* __restrict__ H_out, float* __restrict__ psi_out,
+                                        const float* __restrict__ src, int src_z, int plane, int time_step,
+                                        int nx, int ny, int nz, float c, float eta0) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x, n = nx * ny * nz;
+  int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
+  int lane = threadIdx.x & 31;
+  constexpr unsigned mask = 0xffffffffu;
+  float e0 = q < n ? E[q] : 0.0f;
+  float e1 = q < n ? E[n + q] : 0.0f;
+  float e2 = q < n ? E[2*n + q] : 0.0f;
+  float next0 = __shfl_down_sync(mask, e0, 1);
+  float next1 = __shfl_down_sync(mask, e1, 1);
+  float next2 = __shfl_down_sync(mask, e2, 1);
+  if (k + 1 >= nz || q >= n) {
+    next0 = next1 = next2 = 0.0f;
+  } else if (lane == 31) {
+    next0 = E[q + 1]; next1 = E[n + q + 1]; next2 = E[2*n + q + 1];
+  }
+  if (q >= n) return;
+  int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
+  int qp_i = idx3(ip, j, k, nx, ny, nz), qp_j = idx3(i, jp, k, nx, ny, nz), N = n;
+  float dyEz = E[2*N + qp_j] - e2;
+  float dzEy = next1 - e1;
+  float dzEx = next0 - e0;
+  float dxEz = E[2*N + qp_i] - e2;
+  float dxEy = E[N + qp_i] - e1;
+  float dyEx = E[qp_j] - e0;
+  float p0 = b[4*N+q] * psi[q] + a[4*N+q] * dyEz;
+  float p1 = b[5*N+q] * psi[N+q] + a[5*N+q] * dzEy;
+  float p2 = b[5*N+q] * psi[2*N+q] + a[5*N+q] * dzEx;
+  float p3 = b[3*N+q] * psi[3*N+q] + a[3*N+q] * dxEz;
+  float p4 = b[3*N+q] * psi[4*N+q] + a[3*N+q] * dxEy;
+  float p5 = b[4*N+q] * psi[5*N+q] + a[4*N+q] * dyEx;
+  psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
+  psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+  float cx = (invk[N+q]*dyEz + p0) - (invk[2*N+q]*dzEy + p1);
+  float cy = (invk[2*N+q]*dzEx + p2) - (invk[q]*dxEz + p3);
+  float cz = (invk[q]*dxEy + p4) - (invk[N+q]*dyEx + p5);
+  float sh = sigma_h[q], im = inv_mu[q];
+  float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  sh = sigma_h[N+q]; im = inv_mu[N+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[N+q] - c * cy * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[N+q] = hv; if (src != nullptr && k == src_z) H_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  sh = sigma_h[2*N+q]; im = inv_mu[2*N+q];
+  f0 = 1.0f - c * sh / eta0 * im / 2.0f;
+  hv = f0 * H[2*N+q] - c * cz * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
+  H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+}
+
 // Lossless specialization used by the report benchmark. It keeps exactly the
 // same curl and CPML expressions while removing sigma and inv_mu traffic.
 __global__ void update_e_lossless_kernel(const float* H, const float* psi, const float* b,
@@ -279,7 +394,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false;
+  bool lossless = false, fast_detector = false, record_detector = false, warp_shuffle = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -288,6 +403,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--warp-shuffle") == 0) warp_shuffle = true;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -316,7 +432,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--warp-shuffle] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -455,11 +571,13 @@ int main(int argc, char** argv) {
   };
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
+    if (warp_shuffle) update_e_shuffle_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
     else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+    if (warp_shuffle) update_h_shuffle_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
     else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
@@ -484,6 +602,7 @@ int main(int argc, char** argv) {
       CUDA_OK(cudaGetLastError());
     }
   }
+  if (warp_shuffle) std::fprintf(stderr, "warp_shuffle=enabled block=%d\n", threads);
   CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
