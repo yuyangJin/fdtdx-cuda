@@ -9,7 +9,9 @@ BIN="${ROOT}/build/fdtd_step_kernel"
 times=()
 for run in $(seq 1 "${REPEATS}"); do
   output="/tmp/fdtdx_cuda_benchmark_${SLURM_JOB_ID:-local}_${run}.bin"
-  line="$(${BIN} "${CASE}" "${output}" "${STEPS}" 2>&1 | tee /dev/stderr | awk '/^kernel_s / {print $2}')"
+  raw="$(${BIN} "${CASE}" "${output}" "${STEPS}" 2>&1)"
+  printf '%s\n' "${raw}" >&2
+  line="$(printf '%s\n' "${raw}" | awk '/^kernel_s / {print $2}')"
   times+=("${line}")
   rm -f "${output}" "${output}.phasor"
 done
