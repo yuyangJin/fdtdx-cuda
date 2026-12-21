@@ -2,6 +2,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/load_env.sh"
+echo "precision_git_commit=$(git -C "${ROOT}" rev-parse HEAD)"
+echo "precision_git_branch=$(git -C "${ROOT}" branch --show-current)"
 PY="${CONDA_PREFIX}/bin/python"
 BIN="${ROOT}/build/fdtd_step_kernel"
 DATA="${ROOT}/tests/data"
