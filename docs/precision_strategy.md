@@ -19,6 +19,14 @@ detector 配置、dtype 和随机种子。优化后的 JAX 版本可以用于性
 | curl-H | 六个 H curl 差分和边界邻居 | 周期、z 零填充、随机 float32 |
 
 当前仓库用短步长结构化输入把这些局部区域覆盖落到可执行回归中。`zero` 检查零输入和 CPML 不会凭空产生场，`impulse` 检查单个网格点向相邻点传播，`extreme` 检查很小和很大的 float32 数值同时存在时的更新顺序。每个输入都由未修改 fdtdx 的 `curl_E` 和 `curl_H` 生成 reference，再比较 CUDA 输出中的 E、H、`psi_E`、`psi_H` 全部元素。它们是 kernel 局部行为的短序列代理，执行成本比完整应用低很多。
+
+修改单个 kernel 后可以先运行结构化子集，减少反馈时间：
+
+```bash
+STRUCTURED_ONLY=1 tests/run_precision_suite.sh
+```
+
+该选项仍会重新生成原始 fdtdx reference，只跳过随机长序列和项目级样例。提交前应继续运行不设置该变量的完整回归。
 | CPML-E | 六组 `psi_E` 更新 | 零 psi 和随机非零 psi |
 | CPML-H | 六组 `psi_H` 更新 | 零 psi 和随机非零 psi |
 | material-E/H | 电导率、逆介电率、逆磁导率更新 | lossless 和有损材料 |
