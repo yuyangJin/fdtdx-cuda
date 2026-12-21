@@ -45,3 +45,15 @@ run_case sparse_12x10x9_s6 12 10 9 6 11 "" sparse
 run_case checkerboard_lossless_9x8x7_s4 9 8 7 4 12 --lossless checkerboard
 run_case ramp_11x10x9_s3 11 10 9 3 13 "" ramp
 run_case sinusoid_12x9x10_s4 12 9 10 4 14 "" sinusoid
+
+# Named short-sequence cases are real executions, rather than labels for a
+# planned test.  They keep the coverage table directly auditable while using
+# small domains and short temporal prefixes.
+run_case random_17x13x23_1step 17 13 23 1 20261221
+run_case random_17x13x23_16step 17 13 23 16 20261221
+run_case lossless_19x11x17_16step 19 11 17 16 20261221 --lossless
+run_case lossy_19x11x17_16step 19 11 17 16 20261222
+run_case cpml_two_sided_23x17x31_16step 23 17 31 16 7
+run_case source_plane_23x17x31_16step 23 17 31 16 8 "" impulse
+run_case checkerboard_9x8x11_4step 9 8 11 4 9 "" checkerboard
+run_case sparse_9x8x11_4step 9 8 11 4 10 "" sparse

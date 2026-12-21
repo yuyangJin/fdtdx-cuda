@@ -33,9 +33,10 @@ def main() -> None:
     # invocation. This prevents conceptual labels from inflating coverage.
     suite = path.with_name("run_precision_suite.sh").read_text()
     executable = set(re.findall(r"^run_case\s+([A-Za-z0-9_]+)\s", suite, re.MULTILINE))
-    missing = sorted(set(tiers["kernel"]) - executable)
+    required_executable = set(tiers["kernel"]) | set(tiers["short_sequence"])
+    missing = sorted(required_executable - executable)
     if missing:
-        raise SystemExit(f"kernel cases missing from run_precision_suite.sh: {missing}")
+        raise SystemExit(f"executable cases missing from run_precision_suite.sh: {missing}")
     print("precision_manifest_valid=True")
     for name in ("kernel", "short_sequence", "end_to_end"):
         print(f"{name}_cases={len(tiers[name])}")
