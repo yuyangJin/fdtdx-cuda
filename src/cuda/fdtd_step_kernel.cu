@@ -471,8 +471,13 @@ int main(int argc, char** argv) {
     }
     if (have_detector) {
       if (fast_detector) {
-        phasor_partial_kernel<<<detector_blocks,256,2*256*sizeof(double)>>>(dE,dpartial,dphase,monitor_z,nx,ny,nz,it);
-        phasor_finalize_kernel<<<1,1>>>(dpartial,dphasor,detector_blocks);
+        // Keep the detector's float32 accumulation order identical to the
+        // reference detector. A parallel reduction changes rounding and
+        // changes the reported phasor even when the FDTD state is unchanged.
+        // The field update remains fully parallel, while this precision-
+        // preserving detector path uses the same deterministic reduction as
+        // the default detector.
+        phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       } else if (record_detector) {
         phasor_record_kernel<<<detector_blocks,256>>>(dE,drecord,monitor_z,nx,ny,nz,it);
       } else phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);

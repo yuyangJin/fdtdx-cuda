@@ -48,9 +48,9 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 
 新增 detector 回归使用 17×13×23、8 步、CPML、plane source 和 detector。
 serial、fast、record 三条路径的 E/H/`psi_E`/`psi_H` 状态均与原始 fdtdx
-逐元素一致。record 路径与 serial 路径的 phasor 也逐元素一致。fast 路径
-使用并行归约，状态保持一致，phasor 最大绝对差为 `1.8935956e-4`，因此
-fast detector 的 phasor 结果必须单独标注归约顺序影响。
+逐元素一致。record 路径和 fast 路径的 phasor 也与 serial 路径逐元素一致。
+fast detector 保留了字段更新的并行执行，并使用与 reference 相同的
+float32 累加顺序，避免并行归约带来的舍入差异。
 
 2026-12-21 在 NVIDIA A100-PCIE-40GB 上运行精度套件。17 个 kernel cases 和
 8 个 short-sequence cases 全部通过。每个 case 的 E、H、`psi_E`、`psi_H` 都是

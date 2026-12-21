@@ -1,9 +1,4 @@
-"""Check that serial and fast detector paths leave the FDTD state unchanged.
-
-The detector reduction order may change the phasor.  This verifier therefore
-checks the state payload byte-for-byte and reports the phasor difference
-separately.
-"""
+"""Check that serial and fast detector paths are bitwise equivalent."""
 from __future__ import annotations
 
 import argparse
@@ -42,11 +37,13 @@ def main() -> None:
     fast_phasor = np.fromfile(str(args.fast) + ".phasor", dtype=np.complex64)
     if serial_phasor.shape != fast_phasor.shape:
         raise SystemExit("phasor shape mismatch")
-    print(
-        "state_array_equal=True",
-        "phasor_max_abs=",
-        float(np.max(np.abs(serial_phasor - fast_phasor))),
-    )
+    if not np.array_equal(serial_phasor, fast_phasor):
+        d = serial_phasor - fast_phasor
+        raise SystemExit(
+            f"phasor mismatch max_abs={np.max(np.abs(d))} "
+            f"nonzero={np.count_nonzero(d)}"
+        )
+    print("state_array_equal=True", "phasor_array_equal=True", "phasor_max_abs=0")
 
 
 if __name__ == "__main__":
