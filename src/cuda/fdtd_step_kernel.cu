@@ -264,9 +264,25 @@ __global__ void phasor_record_kernel(const float* E, float* records,
                        E[nx * ny * nz + qx] + E[nx * ny * nz + qjm + nz]) * 0.25f;
 }
 
+// Optional precision diagnostic.  One thread copies the state of one cell
+// after each complete E/H update into a compact time-major trace.  The normal
+// runtime does not allocate or launch this kernel unless --trace-cell is set.
+__global__ void trace_cell_kernel(const float* E, const float* H,
+                                  const float* psi_E, const float* psi_H,
+                                  float* trace, int q, int step, int n) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  float* out = trace + static_cast<size_t>(step) * 18;
+  for (int c = 0; c < 3; ++c) out[c] = E[c * n + q];
+  for (int c = 0; c < 3; ++c) out[3 + c] = H[c * n + q];
+  for (int c = 0; c < 6; ++c) out[6 + c] = psi_E[c * n + q];
+  for (int c = 0; c < 6; ++c) out[12 + c] = psi_H[c * n + q];
+}
+
 int main(int argc, char** argv) {
   bool lossless = false, fast_detector = false, record_detector = false;
   std::string checkpoint_prefix;
+  std::string trace_output;
+  int trace_i = -1, trace_j = -1, trace_k = -1;
   std::vector<const char*> positional;
   for (int ai = 1; ai < argc; ++ai) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
@@ -278,10 +294,29 @@ int main(int argc, char** argv) {
         return 1;
       }
       checkpoint_prefix = argv[++ai];
+    } else if (std::strcmp(argv[ai], "--trace-cell") == 0) {
+      if (ai + 3 >= argc) {
+        std::fprintf(stderr, "--trace-cell requires i j k\n");
+        return 1;
+      }
+      trace_i = std::atoi(argv[++ai]);
+      trace_j = std::atoi(argv[++ai]);
+      trace_k = std::atoi(argv[++ai]);
+    } else if (std::strcmp(argv[ai], "--trace-output") == 0) {
+      if (ai + 1 >= argc) {
+        std::fprintf(stderr, "--trace-output requires a path\n");
+        return 1;
+      }
+      trace_output = argv[++ai];
     } else positional.push_back(argv[ai]);
   }
+  bool trace_enabled = trace_i >= 0 || trace_j >= 0 || trace_k >= 0 || !trace_output.empty();
+  if (trace_enabled && (trace_i < 0 || trace_j < 0 || trace_k < 0 || trace_output.empty())) {
+    std::fprintf(stderr, "--trace-cell and --trace-output must be provided together\n");
+    return 1;
+  }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -291,6 +326,11 @@ int main(int argc, char** argv) {
   const long long cell_count = static_cast<long long>(nx) * ny * nz;
   if (nx <= 0 || ny <= 0 || nz <= 0 || cell_count > static_cast<long long>(INT32_MAX)) {
     std::fprintf(stderr, "invalid grid dimensions %d x %d x %d\n", nx, ny, nz);
+    return 1;
+  }
+  if (trace_enabled && (trace_i >= nx || trace_j >= ny || trace_k >= nz)) {
+    std::fprintf(stderr, "trace cell (%d,%d,%d) is outside %d x %d x %d\n",
+                 trace_i, trace_j, trace_k, nx, ny, nz);
     return 1;
   }
   int n=static_cast<int>(cell_count); size_t nf=sizeof(float);
@@ -360,7 +400,7 @@ int main(int argc, char** argv) {
     }
     have_detector=true;
   }
-  float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr;
+  float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
   CUDA_OK(alloc(&dE, E.size()*nf)); CUDA_OK(alloc(&dH,H.size()*nf)); CUDA_OK(alloc(&dpE,pE.size()*nf)); CUDA_OK(alloc(&dpH,pH.size()*nf));
@@ -376,6 +416,8 @@ int main(int argc, char** argv) {
     if (fast_detector) CUDA_OK(cudaMalloc((void**)&dpartial,detector_blocks*4*nf));
     if (record_detector) CUDA_OK(cudaMalloc((void**)&drecord,(size_t)steps*plane*2*nf));
   }
+  const int trace_q = trace_enabled ? (trace_i * ny + trace_j) * nz + trace_k : -1;
+  if (trace_enabled) CUDA_OK(cudaMalloc((void**)&dtrace, static_cast<size_t>(steps) * 18 * nf));
   bool material_lossless = lossless;
   if (material_lossless) {
     for (size_t q = 0; q < se.size() && material_lossless; ++q)
@@ -421,6 +463,8 @@ int main(int argc, char** argv) {
     else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
+    if (trace_enabled) trace_cell_kernel<<<1,1>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
+    if (trace_enabled) CUDA_OK(cudaGetLastError());
     if (!write_checkpoint(it + 1)) {
       std::fprintf(stderr, "failed to write checkpoint for step %d\n", it + 1);
       return 1;
@@ -460,7 +504,19 @@ int main(int argc, char** argv) {
     }
     std::ofstream po(std::string(positional[1])+".phasor",std::ios::binary); po.write((char*)ph,4*nf);
   }
+  if (trace_enabled) {
+    std::vector<float> trace(static_cast<size_t>(steps) * 18);
+    CUDA_OK(cudaMemcpy(trace.data(), dtrace, trace.size() * nf, cudaMemcpyDeviceToHost));
+    std::ofstream to(trace_output, std::ios::binary);
+    if (!to) {
+      std::fprintf(stderr, "failed to open trace output %s\n", trace_output.c_str());
+      return 1;
+    }
+    int metadata[7] = {nx, ny, nz, steps, trace_i, trace_j, trace_k};
+    to.write((char*)metadata, sizeof(metadata));
+    to.write((char*)trace.data(), trace.size() * nf);
+  }
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); return 0;
 }

@@ -43,6 +43,18 @@ CUDA 程序支持 `--checkpoint-prefix PREFIX`。开启后每个时间步都会�
 状态文件，逐步脚本用同一初始状态的一次 CUDA 运行与各个时间前缀的原始
 fdtdx reference 比较，从而报告首次出现差异的时间步。
 
+要追踪单个网格点而避免写出完整三维状态，可以使用：
+
+```bash
+build/fdtd_step_kernel CASE OUT STEPS SOURCE \
+  --trace-cell I J K --trace-output cell_trace.bin
+```
+
+trace 文件按时间步保存该点的 3 个 E 分量、3 个 H 分量、6 个 `psi_E`
+分量和 6 个 `psi_H` 分量。`tests/compare_trace.py` 可以逐元素比较两个
+trace 文件。这个接口用于定位首次差异属于 curl、CPML recurrence、材料更新
+还是 source 注入，默认运行路径不会分配 trace 缓冲区。
+
 `tests/generate_original_fdtdx_case.py --input CASE` 可以直接读取纯 C++
 生成的 case。它只复用输入数组，时间推进仍调用未修改 fdtdx 的
 `curl_E` 和 `curl_H`，并通过 `tests/check_reference_binary_input.sh` 检查
