@@ -16,7 +16,13 @@ from pathlib import Path
 # Reference generation must be deterministic CPU execution.  ``setdefault``
 # allowed a cluster-wide JAX_PLATFORMS=cuda setting to trigger CUDA plugin
 # discovery before the explicit CPU configuration took effect.
-os.environ["JAX_PLATFORMS"] = "cpu"
+# CPU is the default because reference generation also runs on login nodes.
+# A GPU allocation can explicitly request the original fdtdx JAX CUDA backend
+# with FDTD_REFERENCE_PLATFORM=cuda for cross-backend diagnostics.
+reference_platform = os.environ.get("FDTD_REFERENCE_PLATFORM", "cpu")
+if reference_platform not in {"cpu", "cuda"}:
+    raise ValueError("FDTD_REFERENCE_PLATFORM must be cpu or cuda")
+os.environ["JAX_PLATFORMS"] = reference_platform
 os.environ["JAX_ENABLE_X64"] = "false"
 
 import jax.numpy as jnp
@@ -228,7 +234,7 @@ def main() -> None:
         f.write(struct.pack("3i", nx, ny, nz))
         for value in fields:
             np.asarray(value, dtype=np.float32).tofile(f)
-    print(f"reference=unmodified-fdtdx shape={nx}x{ny}x{nz} steps={args.steps} lossless={args.lossless}")
+    print(f"reference=unmodified-fdtdx platform={reference_platform} shape={nx}x{ny}x{nz} steps={args.steps} lossless={args.lossless}")
     print(f"case={args.output} expected={args.expected}")
 
 
