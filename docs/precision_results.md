@@ -31,6 +31,10 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | checkerboard_10x9x8_s3 | 10×9×8 | 3 | 有损 | bitwise 一致 |
 | sparse_12x10x9_s6 | 12×10×9 | 6 | 有损 | bitwise 一致 |
 | checkerboard_lossless_9x8x7_s4 | 9×8×7 | 4 | 无损 | bitwise 一致 |
+| ramp_11x10x9_s3 | 11×10×9 | 3 | 有损 | 待 GPU 重跑 |
+| sinusoid_12x9x10_s4 | 12×9×10 | 4 | 有损 | 待 GPU 重跑 |
+| constant_8x7x9_s3 | 8×7×9 | 3 | 有损 | 待 GPU 重跑 |
+| degenerate_z_8x7x1_s3 | 8×7×1 | 3 | 有损 | 待 GPU 重跑 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。
@@ -63,8 +67,9 @@ compute capability，自动选择对应的 `sm_XX` 目标后重新编译并执�
 scripts/run_gpu_precision.sh
 ```
 
-本次新增测例在 V100（`sm_70`）上实际执行。若在 A100 上运行，按上面的
-`CUDA_ARCH=sm_80` 重新编译，避免使用不匹配的 GPU 二进制。
+新增测例已加入可执行套件，但截至本文更新时间尚未在 GPU 节点重新运行。若在
+V100 上运行，应使用 `sm_70`。若在 A100 上运行，应使用 `sm_80`，避免使用不匹配
+的 GPU 二进制。
 
 ## 当前精度边界
 

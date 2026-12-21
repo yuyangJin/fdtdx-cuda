@@ -103,6 +103,6 @@ tests/run_stepwise_precision.sh
 reference，再比较四组状态数组。此前 GPU 验证覆盖 32 个前缀且全部逐元素一致。
 这个结果只说明已执行输入在对应时间步中没有差异，不能外推到未执行的物理配置。
 
-当前 manifest 只登记 `run_precision_suite.sh` 实际执行的 13 个 kernel 层测例、8
+当前 manifest 只登记 `run_precision_suite.sh` 实际执行的 15 个 kernel 层测例、8
 个短序列测例和 2 个端到端测例。概念性的 curl 或 CPML 检查名称不会单独计数，除非
 脚本有对应的可执行输入。
