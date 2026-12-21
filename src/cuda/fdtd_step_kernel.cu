@@ -51,6 +51,24 @@ __device__ __forceinline__ float read_ik_profile(const float* ik, int component,
 }
 
 template <bool UseZProfile>
+__device__ __forceinline__ float read_sigma_e_profile(const float* sigma_e, int q) {
+  if constexpr (UseZProfile) return 0.0f;
+  return sigma_e[q];
+}
+
+template <bool UseZProfile>
+__device__ __forceinline__ float read_sigma_h_profile(const float* sigma_h, int q) {
+  if constexpr (UseZProfile) return 0.0f;
+  return sigma_h[q];
+}
+
+template <bool UseZProfile>
+__device__ __forceinline__ float read_inv_mu_profile(const float* inv_mu, int q) {
+  if constexpr (UseZProfile) return 1.0f;
+  return inv_mu[q];
+}
+
+template <bool UseZProfile>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
                                 const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
@@ -89,15 +107,15 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHy + p1);
   float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHz + p3);
   float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHx + p5);
-  float se = sigma_e[q], ie = inv_eps[q];
+  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = inv_eps[q];
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
-  se = sigma_e[N+q]; ie = inv_eps[N+q];
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = inv_eps[N+q];
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[N+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
-  se = sigma_e[2*N+q]; ie = inv_eps[2*N+q];
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = inv_eps[2*N+q];
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[2*N+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
@@ -143,15 +161,15 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyEz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzEy + p1);
   float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzEx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxEz + p3);
   float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxEy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyEx + p5);
-  float sh = sigma_h[q], im = inv_mu[q];
+  float sh = read_sigma_h_profile<UseZProfile>(sigma_h, q), im = read_inv_mu_profile<UseZProfile>(inv_mu, q);
   float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
   H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + i*ny+j];
-  sh = sigma_h[N+q]; im = inv_mu[N+q];
+  sh = read_sigma_h_profile<UseZProfile>(sigma_h, N+q); im = read_inv_mu_profile<UseZProfile>(inv_mu, N+q);
   f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   hv = f0 * H[N+q] - c * cy * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
   H_out[N+q] = hv; if (src != nullptr && k == src_z) H_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
-  sh = sigma_h[2*N+q]; im = inv_mu[2*N+q];
+  sh = read_sigma_h_profile<UseZProfile>(sigma_h, 2*N+q); im = read_inv_mu_profile<UseZProfile>(inv_mu, 2*N+q);
   f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   hv = f0 * H[2*N+q] - c * cz * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
   H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
@@ -414,9 +432,12 @@ int main(int argc, char** argv) {
             b_profile[3 * nz + k] != 1.0f || b_profile[4 * nz + k] != 1.0f) simple_profile = false;
       }
       for (size_t q0 = 0; q0 < ik.size(); ++q0) if (ik[q0] != 1.0f) simple_profile = false;
+      for (size_t q0 = 0; q0 < im.size(); ++q0) if (im[q0] != 1.0f) simple_profile = false;
+      for (size_t q0 = 0; q0 < se.size(); ++q0) if (se[q0] != 0.0f) simple_profile = false;
+      for (size_t q0 = 0; q0 < sh.size(); ++q0) if (sh[q0] != 0.0f) simple_profile = false;
       if (!simple_profile) {
         if (z_profile_explicit) {
-          std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients and invk=1\n");
+          std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients, invk=1, and uniform lossless magnetic material\n");
           return 1;
         }
         z_profile = false;
