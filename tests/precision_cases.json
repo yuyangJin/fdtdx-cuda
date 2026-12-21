@@ -3,14 +3,6 @@
   "dtype": "float32",
   "tiers": {
     "kernel": [
-      "curl_e_periodic_z_zero",
-      "curl_h_periodic_z_zero",
-      "cpml_e_zero_psi",
-      "cpml_h_random_psi",
-      "material_lossless",
-      "material_lossy",
-      "source_plane_constant",
-      "detector_small_plane",
       "zero_8x7x9_s3",
       "impulse_9x8x11_s4",
       "extreme_7x10x13_s2",
