@@ -1,5 +1,7 @@
 #include "fdtdx_cuda/case_io.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <ostream>
@@ -41,6 +43,70 @@ bool fail(std::string* error, const char* message) {
 std::size_t cell_count(const GridShape& shape) {
   std::size_t cells = 0;
   return valid_shape(shape, &cells) ? cells : 0;
+}
+
+bool generate_source(const SourceSpec& spec, SourceData& output,
+                     std::string* error) {
+  const std::size_t cells = cell_count(spec.shape);
+  if (cells == 0 || spec.steps <= 0 || spec.source_z < 0 ||
+      spec.source_z >= spec.shape.nz || spec.component < 0 || spec.component >= 6) {
+    return fail(error, "invalid source specification");
+  }
+  if (spec.amplitude == 0.0f || !std::isfinite(spec.amplitude) ||
+      spec.width == 0.0f || (spec.width > 0.0f && !std::isfinite(spec.width)) ||
+      spec.period == 0.0f || (spec.period > 0.0f && !std::isfinite(spec.period))) {
+    return fail(error, "invalid source waveform parameters");
+  }
+  const std::size_t plane = static_cast<std::size_t>(spec.shape.nx) * spec.shape.ny;
+  const std::size_t count = static_cast<std::size_t>(spec.steps) * 3 * plane;
+  SourceData candidate;
+  candidate.shape = spec.shape;
+  candidate.steps = spec.steps;
+  candidate.source_z = spec.source_z;
+  candidate.source_e.assign(count, 0.0f);
+  candidate.source_h.assign(count, 0.0f);
+  const std::size_t center = static_cast<std::size_t>(spec.shape.nx / 2) * spec.shape.ny + spec.shape.ny / 2;
+  const float center_time = spec.center >= 0.0f
+      ? spec.center
+      : (spec.waveform == SourceWaveform::Gaussian ? 0.5f * static_cast<float>(spec.steps - 1) : 0.0f);
+  const float width = spec.width > 0.0f
+      ? spec.width
+      : std::max(1.0f, static_cast<float>(spec.steps) / 6.0f);
+  const float period = spec.period > 0.0f
+      ? spec.period
+      : std::max(2.0f, static_cast<float>(spec.steps));
+  for (int step = 0; step < spec.steps; ++step) {
+    float value = 0.0f;
+    if (spec.waveform == SourceWaveform::Impulse) {
+      value = step == 0 ? spec.amplitude : 0.0f;
+    } else if (spec.waveform == SourceWaveform::Gaussian) {
+      const double normalized = (static_cast<double>(step) - center_time) / width;
+      value = static_cast<float>(static_cast<double>(spec.amplitude) *
+                                 std::exp(-0.5 * normalized * normalized));
+    } else if (spec.waveform == SourceWaveform::Sinusoid) {
+      const double phase = 2.0 * 3.14159265358979323846 *
+                           static_cast<double>(step) / period;
+      value = static_cast<float>(static_cast<double>(spec.amplitude) * std::sin(phase));
+    } else {
+      return fail(error, "unsupported source waveform");
+    }
+    const std::size_t step_offset = static_cast<std::size_t>(step) * 3 * plane;
+    const std::size_t component_offset = static_cast<std::size_t>(spec.component % 3) * plane;
+    if (spec.profile == SourceProfile::Uniform) {
+      for (std::size_t q = 0; q < plane; ++q) {
+        if (spec.component < 3) candidate.source_e[step_offset + component_offset + q] = value;
+        else candidate.source_h[step_offset + component_offset + q] = value;
+      }
+    } else if (spec.profile == SourceProfile::Point) {
+      const std::size_t q = step_offset + component_offset + center;
+      if (spec.component < 3) candidate.source_e[q] = value;
+      else candidate.source_h[q] = value;
+    } else {
+      return fail(error, "unsupported source profile");
+    }
+  }
+  output = std::move(candidate);
+  return true;
 }
 
 bool read_case(std::istream& input, CaseData& output, std::string* error) {

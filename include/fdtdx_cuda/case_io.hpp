@@ -46,7 +46,25 @@ struct DetectorData {
   std::vector<float> phase;
 };
 
+enum class SourceWaveform { Impulse, Gaussian, Sinusoid };
+enum class SourceProfile { Point, Uniform };
+
+struct SourceSpec {
+  GridShape shape;
+  std::int32_t steps = 0;
+  std::int32_t source_z = -1;
+  std::int32_t component = 0;
+  SourceWaveform waveform = SourceWaveform::Impulse;
+  SourceProfile profile = SourceProfile::Point;
+  float amplitude = 1.0f;
+  float center = -1.0f;
+  float width = -1.0f;
+  float period = -1.0f;
+};
+
 std::size_t cell_count(const GridShape& shape);
+bool generate_source(const SourceSpec& spec, SourceData& output,
+                     std::string* error = nullptr);
 
 // Read the complete input case from an already-open binary stream.  On
 // failure, return false and write a short diagnostic when error is non-null.

@@ -241,49 +241,32 @@ int main(int argc, char** argv) {
   write(inv_eps); write(inv_mu); write(sigma_E); write(sigma_H);
   if (!file) { std::cerr << "failed while writing output\n"; return 1; }
 
-  const std::size_t plane = static_cast<std::size_t>(nx) * ny;
   if (!source_output.empty()) {
-    std::vector<float> source_e(static_cast<std::size_t>(source_steps) * 3 * plane, 0.0f);
-    std::vector<float> source_h(source_e.size(), 0.0f);
-    const std::size_t center = static_cast<std::size_t>(nx / 2) * ny + ny / 2;
-    const float center_time = source_center >= 0.0f
-        ? source_center
-        : (source_waveform == "gaussian" ? 0.5f * static_cast<float>(source_steps - 1) : 0.0f);
-    const float width = source_width > 0.0f
-        ? source_width
-        : std::max(1.0f, static_cast<float>(source_steps) / 6.0f);
-    const float period = source_period > 0.0f
-        ? source_period
-        : std::max(2.0f, static_cast<float>(source_steps));
-    for (int step = 0; step < source_steps; ++step) {
-      float value = 0.0f;
-      if (source_waveform == "impulse") {
-        value = step == 0 ? source_amplitude : 0.0f;
-      } else if (source_waveform == "gaussian") {
-        const double normalized = (static_cast<double>(step) - center_time) / width;
-        value = static_cast<float>(static_cast<double>(source_amplitude) *
-                                   std::exp(-0.5 * normalized * normalized));
-      } else {
-        const double phase = 2.0 * 3.14159265358979323846 *
-                             static_cast<double>(step) / period;
-        value = static_cast<float>(static_cast<double>(source_amplitude) * std::sin(phase));
-      }
-      const std::size_t step_offset = static_cast<std::size_t>(step) * 3 * plane;
-      const std::size_t component_offset = static_cast<std::size_t>(source_component_id % 3) * plane;
-      if (source_profile == "uniform") {
-        for (std::size_t q = 0; q < plane; ++q) {
-          if (source_component_id < 3) source_e[step_offset + component_offset + q] = value;
-          else source_h[step_offset + component_offset + q] = value;
-        }
-      } else {
-        const std::size_t q = step_offset + component_offset + center;
-        if (source_component_id < 3) source_e[q] = value;
-        else source_h[q] = value;
-      }
-    }
+    const auto waveform = source_waveform == "impulse"
+        ? fdtdx_cuda::SourceWaveform::Impulse
+        : (source_waveform == "gaussian" ? fdtdx_cuda::SourceWaveform::Gaussian
+                                          : fdtdx_cuda::SourceWaveform::Sinusoid);
+    const auto profile = source_profile == "uniform"
+        ? fdtdx_cuda::SourceProfile::Uniform
+        : fdtdx_cuda::SourceProfile::Point;
+    fdtdx_cuda::SourceSpec spec;
+    spec.shape = header;
+    spec.steps = source_steps;
+    spec.source_z = source_z;
+    spec.component = source_component_id;
+    spec.waveform = waveform;
+    spec.profile = profile;
+    spec.amplitude = source_amplitude;
+    spec.center = source_center;
+    spec.width = source_width;
+    spec.period = source_period;
+    fdtdx_cuda::SourceData source_data;
     std::string source_error;
-    if (!fdtdx_cuda::write_source_file(source_output, header, source_steps, source_z,
-                                       source_e, source_h, &source_error)) {
+    if (!fdtdx_cuda::generate_source(spec, source_data, &source_error) ||
+        !fdtdx_cuda::write_source_file(source_output, source_data.shape,
+                                       source_data.steps, source_data.source_z,
+                                       source_data.source_e, source_data.source_h,
+                                       &source_error)) {
       std::cerr << source_error << '\n';
       return 1;
     }

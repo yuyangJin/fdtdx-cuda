@@ -47,6 +47,11 @@ source/detector binary 的元数据和 float32 数组长度。
 注入和 detector phase 输入已经通过这些纯 C++ 函数进入运行时，C++ generator
 也使用同一组 writer 生成 binary 文件，避免两套格式实现发生漂移。
 
+`SourceSpec` 与 `generate_source` 还提供 impulse、Gaussian 和 sinusoid waveform
+的 C++ 生成接口，并支持 point/uniform plane profile、Ex/Ey/Ez/Hx/Hy/Hz 分量
+以及 amplitude、center、width、period 参数。生成结果仍以 float32 binary 交给
+CUDA runtime。
+
 ## 构建
 
 ```bash
