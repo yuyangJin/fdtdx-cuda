@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "${ROOT}/scripts/load_env.sh"
+PY="${CONDA_PREFIX}/bin/python"
+BIN="${ROOT}/build/fdtd_step_kernel"
+DATA="${ROOT}/tests/data"
+mkdir -p "${DATA}"
+
+run_case() {
+  local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}"
+  "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
+    --nx "${nx}" --ny "${ny}" --nz "${nz}" --steps "${steps}" --seed "${seed}" \
+    ${mode} --output "${DATA}/${name}_case.bin" --expected "${DATA}/${name}_expected.bin"
+  "${BIN}" "${DATA}/${name}_case.bin" "${DATA}/${name}_cuda.bin" "${steps}" ${mode}
+  "${PY}" "${ROOT}/tests/compare_state.py" \
+    "${DATA}/${name}_expected.bin" "${DATA}/${name}_cuda.bin"
+}
+
+run_case random_17x13x23_s1 17 13 23 1 20261221
+run_case random_17x13x23_s16 17 13 23 16 20261221
+run_case lossless_19x11x17_s16 19 11 17 16 20261221 --lossless
+run_case random_23x17x31_s4 23 17 31 4 7
+run_case lossless_11x9x15_s2 11 9 15 2 99 --lossless
