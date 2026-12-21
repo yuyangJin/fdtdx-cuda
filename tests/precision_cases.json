@@ -1,0 +1,28 @@
+{
+  "reference": "unmodified-fdtdx",
+  "dtype": "float32",
+  "tiers": {
+    "kernel": [
+      "curl_e_periodic_z_zero",
+      "curl_h_periodic_z_zero",
+      "cpml_e_zero_psi",
+      "cpml_h_random_psi",
+      "material_lossless",
+      "material_lossy",
+      "source_plane_constant",
+      "detector_small_plane"
+    ],
+    "short_sequence": [
+      "random_17x13x23_1step",
+      "random_17x13x23_16step",
+      "lossless_19x11x17_16step",
+      "lossy_19x11x17_16step",
+      "cpml_two_sided_23x17x31_16step",
+      "source_plane_23x17x31_16step"
+    ],
+    "end_to_end": [
+      "fdtdx_S_original_reference",
+      "fdtdx_M_original_reference"
+    ]
+  }
+}

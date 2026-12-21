@@ -144,11 +144,21 @@ git push origin dev
 
 ### 正确性
 
-- 随机 isotropic case 至少验证单步和连续多步状态。
-- 真实 source case 验证 E、H、`psi_E`、`psi_H` 和 detector 输出。
-- 对跨后端结果同时报告逐元素相等和最大误差。
-- detector 并行归约若改变加法顺序，必须单独标记 phasor 精度影响。
-- 边界、CPML、周期邻居和 source 注入必须有针对性测试。
+- 精度的唯一基准是**没有修改过的原始 fdtdx**。任何优化后的 JAX 图、CUDA
+  中间版本或另一个 CUDA kernel 都不能替代原始 fdtdx reference。
+- 测例必须覆盖随机初始状态、零场、周期边界、CPML 边界、lossless 材料、
+  有损材料、source 注入和 detector。单一 M 档端到端输入不足以证明精度。
+- 精度验证分三层。第一层验证单个 curl、CPML auxiliary、材料更新等代码区域。
+  第二层验证单步和短序列完整状态。第三层才验证完整端到端 source 和 detector。
+- 每个层级都必须报告输入、原始 fdtdx reference、CUDA 输出、`array_equal`、
+  最大绝对误差、最大相对误差和非零差异数量。
+- kernel 或代码区域验证通过后，后续同一代码区域的每个优化不必重复完整端到端
+  仿真，但必须重跑对应的最小回归测试。改变接口、边界、数据布局或浮点顺序时，
+  必须升级到短序列或端到端验证。
+- detector 并行归约若改变加法顺序，必须单独标记 phasor 精度影响。状态和
+  detector 结果不能只用一个总误差代替。
+- 原始 fdtdx reference 必须固定版本、配置、dtype、随机种子和输出文件，避免
+  reference 自身随优化变化。
 
 ### 性能
 

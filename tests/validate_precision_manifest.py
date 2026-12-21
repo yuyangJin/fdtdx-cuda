@@ -1,0 +1,32 @@
+"""Validate the structure of the precision-case manifest.
+
+This intentionally does not claim that cases have passed. It only prevents a
+test suite from silently losing the reference policy or a validation tier.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+REQUIRED_TIERS = {"kernel", "short_sequence", "end_to_end"}
+
+
+def main() -> None:
+    path = Path(__file__).with_name("precision_cases.json")
+    data = json.loads(path.read_text())
+    if data.get("reference") != "unmodified-fdtdx":
+        raise SystemExit("precision reference must be unmodified-fdtdx")
+    tiers = data.get("tiers", {})
+    if set(tiers) != REQUIRED_TIERS:
+        raise SystemExit(f"tiers must be {sorted(REQUIRED_TIERS)}")
+    for name in REQUIRED_TIERS:
+        if not tiers[name]:
+            raise SystemExit(f"tier {name} must contain at least one case")
+    print("precision_manifest_valid=True")
+    for name in ("kernel", "short_sequence", "end_to_end"):
+        print(f"{name}_cases={len(tiers[name])}")
+
+
+if __name__ == "__main__":
+    main()
