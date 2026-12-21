@@ -311,7 +311,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false, z_profile = false;
+  bool lossless = false, fast_detector = false, record_detector = false, z_profile = true, z_profile_explicit = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -320,7 +320,8 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
-    else if (std::strcmp(argv[ai], "--z-profile") == 0) z_profile = true;
+    else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
+    else if (std::strcmp(argv[ai], "--no-z-profile") == 0) z_profile = false;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -349,7 +350,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile|--no-z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -376,10 +377,15 @@ int main(int argc, char** argv) {
   std::vector<float> a_profile, b_profile;
   if (z_profile) {
     if (nz > MAX_PROFILE_Z) {
-      std::fprintf(stderr, "--z-profile supports nz <= %d\n", MAX_PROFILE_Z);
-      return 1;
+      if (z_profile_explicit) {
+        std::fprintf(stderr, "--z-profile supports nz <= %d\n", MAX_PROFILE_Z);
+        return 1;
+      }
+      z_profile = false;
+      std::fprintf(stderr, "z_profile=fallback reason=nz_limit\n");
     }
-    a_profile.resize(6 * nz); b_profile.resize(6 * nz);
+    if (z_profile) {
+      a_profile.resize(6 * nz); b_profile.resize(6 * nz);
     auto extract_profile = [&](const std::vector<float>& full, std::vector<float>& profile) {
       for (int comp = 0; comp < 6; ++comp) for (int k = 0; k < nz; ++k) {
         float value = full[(size_t)comp * n + k];
@@ -392,24 +398,37 @@ int main(int argc, char** argv) {
       return true;
     };
     if (!extract_profile(a, a_profile) || !extract_profile(b, b_profile)) {
-      std::fprintf(stderr, "--z-profile requested but a/b are not x/y separable\n");
-      return 1;
+      if (z_profile_explicit) {
+        std::fprintf(stderr, "--z-profile requested but a/b are not x/y separable\n");
+        return 1;
+      }
+      z_profile = false;
+      std::fprintf(stderr, "z_profile=fallback reason=nonseparable_a_or_b\n");
     }
-    bool simple_profile = true;
-    for (int k = 0; k < nz; ++k) {
-      if (a_profile[k] != 0.0f || a_profile[nz + k] != 0.0f ||
-          a_profile[3 * nz + k] != 0.0f || a_profile[4 * nz + k] != 0.0f ||
-          b_profile[k] != 1.0f || b_profile[nz + k] != 1.0f ||
-          b_profile[3 * nz + k] != 1.0f || b_profile[4 * nz + k] != 1.0f) simple_profile = false;
+    if (z_profile) {
+      bool simple_profile = true;
+      for (int k = 0; k < nz; ++k) {
+        if (a_profile[k] != 0.0f || a_profile[nz + k] != 0.0f ||
+            a_profile[3 * nz + k] != 0.0f || a_profile[4 * nz + k] != 0.0f ||
+            b_profile[k] != 1.0f || b_profile[nz + k] != 1.0f ||
+            b_profile[3 * nz + k] != 1.0f || b_profile[4 * nz + k] != 1.0f) simple_profile = false;
+      }
+      for (size_t q0 = 0; q0 < ik.size(); ++q0) if (ik[q0] != 1.0f) simple_profile = false;
+      if (!simple_profile) {
+        if (z_profile_explicit) {
+          std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients and invk=1\n");
+          return 1;
+        }
+        z_profile = false;
+        std::fprintf(stderr, "z_profile=fallback reason=nontrivial_transverse_coefficients\n");
+      }
     }
-    for (size_t q0 = 0; q0 < ik.size(); ++q0) if (ik[q0] != 1.0f) simple_profile = false;
-    if (!simple_profile) {
-      std::fprintf(stderr, "--z-profile requires zero/one transverse CPML coefficients and invk=1\n");
-      return 1;
+    if (z_profile) {
+      CUDA_OK(cudaMemcpyToSymbol(c_a_profile, a_profile.data(), a_profile.size() * nf));
+      CUDA_OK(cudaMemcpyToSymbol(c_b_profile, b_profile.data(), b_profile.size() * nf));
+      std::fprintf(stderr, "z_profile=verified nz=%d\n", nz);
     }
-    CUDA_OK(cudaMemcpyToSymbol(c_a_profile, a_profile.data(), a_profile.size() * nf));
-    CUDA_OK(cudaMemcpyToSymbol(c_b_profile, b_profile.data(), b_profile.size() * nf));
-    std::fprintf(stderr, "z_profile=verified nz=%d\n", nz);
+    }
   }
   int pml = 0; bool any_active = false; int first_inactive = -1; bool active_after_gap = false;
   for (int k=0; k<nz/2; ++k) {
