@@ -184,6 +184,104 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
+// One block owns one (i,j) line and walks through z in 128-cell chunks. This
+// removes the per-cell i/j division while retaining the reference-order
+// arithmetic and the existing z-neighbor shared-memory staging.
+template <bool UseZProfile>
+__global__ void update_e_zline_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
+                                      const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
+                                      const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
+                                      const float* __restrict__ sigma_e, float* __restrict__ E_out, float* __restrict__ psi_out,
+                                      const float* __restrict__ src, int src_z, int plane, int time_step,
+                                      int nx, int ny, int nz, float c, float eta0) {
+  extern __shared__ float tile[];
+  int lane = threadIdx.x, stride = blockDim.x, n = nx * ny * nz;
+  int i = blockIdx.x, j = blockIdx.y, im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
+  for (int base = 0; base < nz; base += stride) {
+    int k = base + lane;
+    bool valid = k < nz;
+    int q = (i * ny + j) * nz + k, N = n;
+    if (valid) { tile[lane] = H[q]; tile[stride + lane] = H[N + q]; tile[2*stride + lane] = H[2*N + q]; }
+    else { tile[lane] = 0.0f; tile[stride + lane] = 0.0f; tile[2*stride + lane] = 0.0f; }
+    __syncthreads();
+    if (valid) {
+      int qm_i = (im * ny + j) * nz + k, qm_j = (i * ny + jm) * nz + k;
+      int qm_k = k == 0 ? -1 : q - 1;
+      float h0 = tile[lane], h1 = tile[stride + lane], h2 = tile[2*stride + lane];
+      float prev0 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[lane-1] : H[qm_k]);
+      float prev1 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[stride + lane-1] : H[N + qm_k]);
+      float dyHz = h2 - H[2*N + qm_j], dzHy = h1 - prev1, dzHx = h0 - prev0;
+      float dxHz = h2 - H[2*N + qm_i], dxHy = h1 - H[N + qm_i], dyHx = h0 - H[qm_j];
+      float p0 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHz;
+      float p1 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[N+q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHy;
+      float p2 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[2*N+q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHx;
+      float p3 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[3*N+q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHz;
+      float p4 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[4*N+q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHy;
+      float p5 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[5*N+q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHx;
+      psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2; psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+      float cx = (read_ik_profile<UseZProfile>(invk,1,q,k,n,nz)*dyHz+p0) - (read_ik_profile<UseZProfile>(invk,2,q,k,n,nz)*dzHy+p1);
+      float cy = (read_ik_profile<UseZProfile>(invk,2,q,k,n,nz)*dzHx+p2) - (read_ik_profile<UseZProfile>(invk,0,q,k,n,nz)*dxHz+p3);
+      float cz = (read_ik_profile<UseZProfile>(invk,0,q,k,n,nz)*dxHy+p4) - (read_ik_profile<UseZProfile>(invk,1,q,k,n,nz)*dyHx+p5);
+      float se = read_sigma_e_profile<UseZProfile>(sigma_e,q), ie = read_inv_eps_profile<UseZProfile>(inv_eps,material_id,0,q,n);
+      float f0 = 1.0f - c*se*eta0*ie/2.0f; float ev = f0*E[q] + c*cx*ie; if (se != 0.0f) ev = ev/(1.0f+c*se*eta0*ie/2.0f);
+      E_out[q]=ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane+i*ny+j];
+      se = read_sigma_e_profile<UseZProfile>(sigma_e,N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps,material_id,1,q,n);
+      f0 = 1.0f - c*se*eta0*ie/2.0f; ev = f0*E[N+q] + c*cy*ie; if (se != 0.0f) ev = ev/(1.0f+c*se*eta0*ie/2.0f);
+      E_out[N+q]=ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane+i*ny+j];
+      se = read_sigma_e_profile<UseZProfile>(sigma_e,2*N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps,material_id,2,q,n);
+      f0 = 1.0f - c*se*eta0*ie/2.0f; ev = f0*E[2*N+q] + c*cz*ie; if (se != 0.0f) ev = ev/(1.0f+c*se*eta0*ie/2.0f);
+      E_out[2*N+q]=ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane+i*ny+j];
+    }
+    __syncthreads();
+  }
+}
+
+template <bool UseZProfile>
+__global__ void update_h_zline_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
+                                      const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
+                                      const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
+                                      float* __restrict__ H_out, float* __restrict__ psi_out, const float* __restrict__ src,
+                                      int src_z, int plane, int time_step, int nx, int ny, int nz, float c, float eta0) {
+  extern __shared__ float tile[];
+  int lane = threadIdx.x, stride = blockDim.x, n = nx * ny * nz;
+  int i = blockIdx.x, j = blockIdx.y, ip = next_periodic(i,nx), jp = next_periodic(j,ny);
+  for (int base = 0; base < nz; base += stride) {
+    int k = base + lane; bool valid = k < nz; int q = (i*ny+j)*nz+k, N=n;
+    if (valid) { tile[lane]=E[q]; tile[stride+lane]=E[N+q]; tile[2*stride+lane]=E[2*N+q]; }
+    else { tile[lane]=0.0f; tile[stride+lane]=0.0f; tile[2*stride+lane]=0.0f; }
+    __syncthreads();
+    if (valid) {
+      int qp_i=(ip*ny+j)*nz+k, qp_j=(i*ny+jp)*nz+k;
+      int qp_k=k+1==nz?-1:q+1, Ex=q, Ey=N+q, Ez=2*N+q;
+      float e0=tile[lane], e1=tile[stride+lane], e2=tile[2*stride+lane];
+      float next0=qp_k<0?0.0f:(lane+1<stride?tile[lane+1]:E[qp_k]);
+      float next1=qp_k<0?0.0f:(lane+1<stride?tile[stride+lane+1]:E[N+qp_k]);
+      float dyEz=E[Ez+(qp_j-q)]-e2, dzEy=next1-e1, dzEx=next0-e0;
+      float dxEz=E[Ez+(qp_i-q)]-e2, dxEy=E[Ey+(qp_i-q)]-e1, dyEx=E[Ex+(qp_j-q)]-e0;
+      float p0=read_b_profile<UseZProfile>(b,4,q,k,n,nz)*psi[q]+read_a_profile<UseZProfile>(a,4,q,k,n,nz)*dyEz;
+      float p1=read_b_profile<UseZProfile>(b,5,q,k,n,nz)*psi[N+q]+read_a_profile<UseZProfile>(a,5,q,k,n,nz)*dzEy;
+      float p2=read_b_profile<UseZProfile>(b,5,q,k,n,nz)*psi[2*N+q]+read_a_profile<UseZProfile>(a,5,q,k,n,nz)*dzEx;
+      float p3=read_b_profile<UseZProfile>(b,3,q,k,n,nz)*psi[3*N+q]+read_a_profile<UseZProfile>(a,3,q,k,n,nz)*dxEz;
+      float p4=read_b_profile<UseZProfile>(b,3,q,k,n,nz)*psi[4*N+q]+read_a_profile<UseZProfile>(a,3,q,k,n,nz)*dxEy;
+      float p5=read_b_profile<UseZProfile>(b,4,q,k,n,nz)*psi[5*N+q]+read_a_profile<UseZProfile>(a,4,q,k,n,nz)*dyEx;
+      psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2; psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
+      float cx=(read_ik_profile<UseZProfile>(invk,1,q,k,n,nz)*dyEz+p0)-(read_ik_profile<UseZProfile>(invk,2,q,k,n,nz)*dzEy+p1);
+      float cy=(read_ik_profile<UseZProfile>(invk,2,q,k,n,nz)*dzEx+p2)-(read_ik_profile<UseZProfile>(invk,0,q,k,n,nz)*dxEz+p3);
+      float cz=(read_ik_profile<UseZProfile>(invk,0,q,k,n,nz)*dxEy+p4)-(read_ik_profile<UseZProfile>(invk,1,q,k,n,nz)*dyEx+p5);
+      float sh=read_sigma_h_profile<UseZProfile>(sigma_h,q), im=read_inv_mu_profile<UseZProfile>(inv_mu,q);
+      float f0=1.0f-c*sh/eta0*im/2.0f; float hv=f0*H[q]-c*cx*im; if(sh!=0.0f) hv=hv/(1.0f+c*sh/eta0*im/2.0f);
+      H_out[q]=hv; if(src!=nullptr&&k==src_z) H_out[q]+=src[(time_step*3+0)*plane+i*ny+j];
+      sh=read_sigma_h_profile<UseZProfile>(sigma_h,N+q); im=read_inv_mu_profile<UseZProfile>(inv_mu,N+q);
+      f0=1.0f-c*sh/eta0*im/2.0f; hv=f0*H[N+q]-c*cy*im; if(sh!=0.0f) hv=hv/(1.0f+c*sh/eta0*im/2.0f);
+      H_out[N+q]=hv; if(src!=nullptr&&k==src_z) H_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j];
+      sh=read_sigma_h_profile<UseZProfile>(sigma_h,2*N+q); im=read_inv_mu_profile<UseZProfile>(inv_mu,2*N+q);
+      f0=1.0f-c*sh/eta0*im/2.0f; hv=f0*H[2*N+q]-c*cz*im; if(sh!=0.0f) hv=hv/(1.0f+c*sh/eta0*im/2.0f);
+      H_out[2*N+q]=hv; if(src!=nullptr&&k==src_z) H_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];
+    }
+    __syncthreads();
+  }
+}
+
 // Lossless specialization used by the report benchmark. It keeps exactly the
 // same curl and CPML expressions while removing sigma and inv_mu traffic.
 __global__ void update_e_lossless_kernel(const float* H, const float* psi, const float* b,
@@ -338,7 +436,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false, z_profile = true, z_profile_explicit = false;
+  bool lossless = false, fast_detector = false, record_detector = false, z_profile = true, z_profile_explicit = false, zline = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -349,6 +447,7 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
     else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
     else if (std::strcmp(argv[ai], "--no-z-profile") == 0) z_profile = false;
+    else if (std::strcmp(argv[ai], "--zline") == 0) zline = true;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -377,7 +476,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile|--no-z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile|--no-z-profile] [--zline] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -580,6 +679,7 @@ int main(int argc, char** argv) {
   // changes scheduling only and leaves all arithmetic unchanged.
   constexpr int threads = 128;
   int blocks=(n+threads-1)/threads;
+  dim3 zline_grid(nx, ny, 1);
   auto write_checkpoint = [&](int step) -> bool {
     if (checkpoint_prefix.empty()) return true;
     std::ostringstream path;
@@ -598,12 +698,16 @@ int main(int argc, char** argv) {
   };
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
+    if (zline && z_profile) update_e_zline_kernel<true><<<zline_grid,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (zline) update_e_zline_kernel<false><<<zline_grid,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
     else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+    if (zline && z_profile) update_h_zline_kernel<true><<<zline_grid,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (zline) update_h_zline_kernel<false><<<zline_grid,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
     else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
@@ -629,6 +733,7 @@ int main(int argc, char** argv) {
       CUDA_OK(cudaGetLastError());
     }
   }
+  if (zline) std::fprintf(stderr, "zline=enabled block=%d\n", threads);
   CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
