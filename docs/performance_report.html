@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fdtdx C++/CUDA 移植与性能报告</title>
+<style>
+:root{--ink:#17202a;--muted:#5d6d7e;--line:#d9e2ec;--blue:#1769aa;--blue2:#dff1ff;--green:#197a4b;--amber:#9a6700;--red:#a33a3a;--bg:#f6f8fb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,-apple-system,"Noto Sans CJK SC","Microsoft YaHei",sans-serif}main{max-width:1180px;margin:0 auto;padding:32px 22px 70px}h1{font-size:32px;margin:0 0 8px}h2{font-size:24px;margin:38px 0 12px;border-bottom:2px solid var(--line);padding-bottom:6px}h3{font-size:19px;margin:26px 0 8px}.subtitle{color:var(--muted);margin-bottom:24px}.card{background:white;border:1px solid var(--line);border-radius:12px;padding:20px;margin:16px 0;box-shadow:0 2px 10px #17202a0a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}.metric{font-size:28px;font-weight:750;color:var(--blue)}.label{color:var(--muted);font-size:14px}table{width:100%;border-collapse:collapse;background:white;margin:12px 0 20px}th,td{padding:10px 12px;border:1px solid var(--line);text-align:left;vertical-align:top}th{background:#edf3f9}code{background:#eef2f5;padding:2px 5px;border-radius:4px;font-family:ui-monospace,monospace;font-size:.9em}.ok{color:var(--green);font-weight:650}.pending{color:var(--amber);font-weight:650}.limit{color:var(--red);font-weight:650}.note{color:var(--muted);font-size:14px}.legend{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:14px}.legend span:before{content:"";display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:3px;background:var(--blue)}.legend .state:before{background:#54b77a}.legend .data:before{background:#f2bd55}.svgbox{overflow:auto;border:1px solid var(--line);border-radius:10px;background:#fff;padding:8px}svg{min-width:720px;width:100%;height:auto}.small{font-size:13px}.footer{margin-top:40px;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body><main>
+<h1>fdtdx C++/CUDA 移植与性能报告</h1>
+<p class="subtitle">报告范围覆盖 <code>fdtdx-cuda</code> 当前开发链。性能数据来自 octave 分区的 NVIDIA A100，代码和测试状态以仓库提交为准。</p>
+
+<h2>Overview</h2>
+<table>
+<thead><tr><th>工作项</th><th>具体做了什么</th><th>结果</th><th>验证状态</th></tr></thead>
+<tbody>
+<tr><td>原始 FDTD CUDA 核心</td><td>把电场 E、磁场 H 和 CPML 辅助量 psi_E、psi_H 放入 GPU，用两个 CUDA kernel 交替推进。</td><td>短序列、多输入、source、detector 逐元素一致。</td><td class="ok">已验证</td></tr>
+<tr><td>z-only CPML profile</td><td>检查 CPML 系数是否只随 z 变化。满足条件时把 profile 放入 constant memory，省去横向重复读取。</td><td>完整 M 输入从 13.850418 s 降到 8.105301 s，平均 1.709 倍。</td><td class="ok">A100 bitwise 通过</td></tr>
+<tr><td>材料 ID 压缩</td><td>确认三个 inv_eps 分量相同且只有 3 个 float 值，用一个 byte ID 查 constant memory 中的原始 float。</td><td>包含在上面的 1.709 倍结果中，完整输出通过 <code>cmp</code>。</td><td class="ok">A100 bitwise 通过</td></tr>
+<tr><td>CUDA Graph</td><td>把两个时间步的 E/H kernel 捕获成一个 Graph，减少 CPU launch 次数。奇数步使用单步 tail Graph。</td><td>相对 z-profile 加材料 ID 的基线为 1.0047 倍，约 0.46% 提升。</td><td class="ok">A100 bitwise 通过</td></tr>
+<tr><td>纯 C++ setup API</td><td>抽出 case、source、detector、waveform、CPML 和材料系数的读写与生成接口。</td><td>输入 binary 与拆分前 generator 逐字节一致。接口 smoke 和 hash regression 通过。</td><td class="pending">待 GPU 端到端复核</td></tr>
+<tr><td>最终目标</td><td>完整 fdtdx 对象接口，数学等价的纯 C++/CUDA runtime，50–100 倍性能提升。</td><td>当前正式优化约 1.71 倍，尚未达到目标。</td><td class="pending">进行中</td></tr>
+</tbody></table>
+
+<div class="grid"><div class="card"><div class="metric">1.709×</div><div class="label">z-profile + material ID 相对通用 kernel 的平均 kernel speedup</div></div><div class="card"><div class="metric">0.46%</div><div class="label">CUDA Graph 在已优化路径上的额外提升</div></div><div class="card"><div class="metric">3,840,000</div><div class="label">M 输入的网格单元数量，80 × 80 × 600</div></div><div class="card"><div class="metric">16,784</div><div class="label">M 输入的时间步数量</div></div></div>
+
+<h2>算法和计算方式</h2>
+<p>fdtdx 使用 Yee 网格离散 Maxwell 方程。每个网格单元保存三个电场分量和三个磁场分量。每个时间步先用当前 H 计算新的 E，再用新的 E 计算新的 H。CPML 在边界区域保存六组辅助量，用来吸收离开计算域的波。</p>
+<div class="svgbox"><svg viewBox="0 0 980 360" role="img" aria-label="Yee 网格和 E H curl 更新示意图">
+<defs><marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L9,3 L0,6 Z" fill="#1769aa"/></marker></defs>
+<rect x="35" y="55" width="260" height="220" rx="12" fill="#eef7ff" stroke="#1769aa" stroke-width="2"/><text x="165" y="88" text-anchor="middle" font-size="20" fill="#17202a">一个 Yee 网格单元</text>
+<circle cx="105" cy="160" r="10" fill="#1769aa"/><text x="105" y="193" text-anchor="middle" font-size="16">Ex</text><circle cx="165" cy="160" r="10" fill="#197a4b"/><text x="165" y="193" text-anchor="middle" font-size="16">Ey</text><circle cx="225" cy="160" r="10" fill="#f2a900"/><text x="225" y="193" text-anchor="middle" font-size="16">Ez</text><line x1="105" y1="160" x2="225" y2="160" stroke="#93a4b5" stroke-dasharray="4 4"/><text x="165" y="240" text-anchor="middle" font-size="15" fill="#5d6d7e">同一 cell 的三个方向分量</text>
+<line x1="320" y1="165" x2="430" y2="165" stroke="#1769aa" stroke-width="3" marker-end="url(#arr)"/><text x="375" y="145" text-anchor="middle" font-size="15">curl(H)</text>
+<rect x="450" y="70" width="220" height="190" rx="12" fill="#fff8e8" stroke="#f2a900" stroke-width="2"/><text x="560" y="108" text-anchor="middle" font-size="20">E 更新 kernel</text><text x="560" y="145" text-anchor="middle" font-size="15">邻居 H 差分</text><text x="560" y="173" text-anchor="middle" font-size="15">+ CPML psi_E</text><text x="560" y="201" text-anchor="middle" font-size="15">× inv_eps</text><text x="560" y="229" text-anchor="middle" font-size="15">写回 E_new</text>
+<line x1="695" y1="165" x2="805" y2="165" stroke="#197a4b" stroke-width="3" marker-end="url(#arr)"/><text x="750" y="145" text-anchor="middle" font-size="15">curl(E_new)</text>
+<rect x="825" y="70" width="125" height="190" rx="12" fill="#edfff4" stroke="#197a4b" stroke-width="2"/><text x="887" y="108" text-anchor="middle" font-size="19">H 更新</text><text x="887" y="145" text-anchor="middle" font-size="14">邻居 E</text><text x="887" y="173" text-anchor="middle" font-size="14">CPML</text><text x="887" y="201" text-anchor="middle" font-size="14">inv_mu</text><text x="887" y="229" text-anchor="middle" font-size="14">H_new</text>
+</svg></div>
+<p class="note">每个 cell 的线程只负责自己的一组 E 或 H 输出。线程内的加减乘除顺序保持 reference kernel 的顺序，编译使用 <code>--fmad=false</code> 以避免 FMA 改变 float32 舍入。</p>
+
+<h2>GPU 并行策略</h2>
+<div class="svgbox"><svg viewBox="0 0 980 330" role="img" aria-label="GPU 并行和内存布局示意图">
+<defs><marker id="arr2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L9,3 L0,6 Z" fill="#197a4b"/></marker></defs>
+<rect x="35" y="50" width="300" height="230" rx="12" fill="#fff" stroke="#1769aa" stroke-width="2"/><text x="185" y="82" text-anchor="middle" font-size="20">component-major、z-contiguous</text><g fill="#dff1ff" stroke="#1769aa"><rect x="70" y="110" width="220" height="30"/><rect x="70" y="155" width="220" height="30"/><rect x="70" y="200" width="220" height="30"/></g><text x="180" y="131" text-anchor="middle" font-size="15">Ex[所有 cell，z 连续]</text><text x="180" y="176" text-anchor="middle" font-size="15">Ey[所有 cell，z 连续]</text><text x="180" y="221" text-anchor="middle" font-size="15">Ez[所有 cell，z 连续]</text>
+<line x1="360" y1="165" x2="470" y2="165" stroke="#197a4b" stroke-width="3" marker-end="url(#arr2)"/><text x="415" y="143" text-anchor="middle" font-size="15">一个 thread = 一个 cell</text>
+<rect x="490" y="50" width="455" height="230" rx="12" fill="#edfff4" stroke="#197a4b" stroke-width="2"/><text x="717" y="82" text-anchor="middle" font-size="20">一个 CUDA block</text><g fill="#bfe9cf" stroke="#197a4b"><rect x="530" y="112" width="100" height="42"/><rect x="650" y="112" width="100" height="42"/><rect x="770" y="112" width="100" height="42"/><rect x="530" y="178" width="100" height="42"/><rect x="650" y="178" width="100" height="42"/><rect x="770" y="178" width="100" height="42"/></g><text x="580" y="138" text-anchor="middle" font-size="14">cell q</text><text x="700" y="138" text-anchor="middle" font-size="14">cell q+1</text><text x="820" y="138" text-anchor="middle" font-size="14">cell q+2</text><text x="580" y="204" text-anchor="middle" font-size="14">z 邻居缓存</text><text x="700" y="204" text-anchor="middle" font-size="14">shared memory</text><text x="820" y="204" text-anchor="middle" font-size="14">x/y 全局读取</text><text x="717" y="255" text-anchor="middle" font-size="14" fill="#5d6d7e">128 threads/block，E/H 两个 kernel 交替执行</text>
+</svg></div>
+<p>当前布局让同一个 warp 沿 z 方向连续访问。E 更新和 H 更新之间存在真实数据依赖，所以不能简单合并成一个 kernel。CUDA Graph 只减少提交开销，不能消除这两个更新阶段。</p>
+
+<h2>性能结果</h2>
+<p>测试硬件为 NVIDIA A100-PCIE-40GB，编译命令为 <code>nvcc -O3 --fmad=false -arch=sm_80</code>。所有数值是 CUDA event 测得的 kernel 时间，输入是完整 M case，未启用 detector。</p>
+<table><thead><tr><th>路径</th><th>三次测量</th><th>平均</th><th>相对通用路径</th></tr></thead><tbody><tr><td>通用 kernel，<code>--no-z-profile</code></td><td>13.851817 / 13.849451 / 13.849985 s</td><td>13.850418 s</td><td>1.000×</td></tr><tr><td>自动 profile + material ID</td><td>8.105382 / 8.105355 / 8.105165 s</td><td>8.105301 s</td><td><strong>1.709×</strong></td></tr><tr><td>再加 CUDA Graph</td><td>8.069183 / 8.069219 / 8.069429 s</td><td>8.069277 s</td><td>相对已优化路径 1.0047×</td></tr></tbody></table>
+<p class="note">CUDA Graph 的额外收益只有约 0.46%，说明该规模的主要成本是 E/H kernel 的内存访问和计算。50–100 倍目标不能由 Graph 单独实现，需要更大范围的数据复用、时间推进重构或多 GPU 扩展。</p>
+
+<h2>精度和验证</h2>
+<table><thead><tr><th>层级</th><th>测例</th><th>结果</th><th>说明</th></tr></thead><tbody><tr><td>host setup</td><td>case/source/detector API、材料和 CPML smoke</td><td class="ok">通过</td><td>数组长度、元数据、writer/reader 和 SHA-256 均检查。</td></tr><tr><td>kernel 短序列</td><td>随机、零场、lossless、有损、周期边界、CPML、source、detector</td><td class="ok">通过</td><td>对原始未修改 fdtdx reference 做逐元素比较。</td></tr><tr><td>长序列 M</td><td>80 × 80 × 600，16,784 步</td><td class="ok">通过于 feat#29</td><td>z-profile、material ID 和 CUDA Graph 输出通过逐字节比较。</td></tr><tr><td>新 setup API GPU 复核</td><td>feat#31 至 feat#36</td><td class="pending">待 A100</td><td>host 层已证明 binary 不变，尚未替代 GPU 运行验证。</td></tr></tbody></table>
+
+<h2>当前限制和下一步</h2>
+<ul><li>完整 fdtdx Python 对象接口还没有全部映射到 C++ 对象。</li><li>当前材料路径覆盖各向同性和已有的分量布局，色散材料、ADE 以及更一般的材料张量仍未完成。</li><li>多 GPU 域分解、halo exchange、通信同步和 detector 汇总还未实现。</li><li>当前正式性能提升约 1.71 倍，50–100 倍目标尚未达到。</li><li>最新 GPU 回归作业正在 <code>octave</code> 等待 A100 资源。</li></ul>
+
+<p class="footer">生成依据为仓库中的提交、测试脚本和 A100 测量记录。未验证项目明确标为“待 A100”，不会被解释成已完成。</p>
+</main></body></html>
