@@ -27,4 +27,5 @@ run_prefix_family() {
 run_prefix_family impulse impulse "" 8
 run_prefix_family extreme extreme "" 4
 run_prefix_family impulse_lossless impulse --lossless 8
-echo "stepwise_precision_passed families=3 max_steps=8 shape=${NX}x${NY}x${NZ}"
+run_prefix_family random random "" 4
+echo "stepwise_precision_passed families=4 prefixes=24 shape=${NX}x${NY}x${NZ}"
