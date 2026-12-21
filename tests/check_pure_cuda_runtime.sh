@@ -13,4 +13,10 @@ if [[ ! -f "${ROOT}/src/cuda/fdtd_step_kernel.cu" ]]; then
   echo "missing CUDA runtime source" >&2
   exit 1
 fi
+if [[ -x "${ROOT}/build/fdtd_step_kernel" ]]; then
+  if ldd "${ROOT}/build/fdtd_step_kernel" | grep -Eiq 'python|jax|xla'; then
+    echo "runtime binary has a Python/JAX dependency" >&2
+    exit 1
+  fi
+fi
 echo "pure_cuda_runtime_check_passed=True"
