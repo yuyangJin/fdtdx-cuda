@@ -51,6 +51,21 @@ run_case sinusoid_12x9x10_s4 12 9 10 4 14 "" sinusoid
 run_case constant_8x7x9_s3 8 7 9 3 15 "" constant
 run_case degenerate_z_8x7x1_s3 8 7 1 3 16 "" constant
 
+# This case starts from a pure C++ generated input.  The expected state is
+# still produced by unmodified fdtdx, so it validates both the binary boundary
+# and the CUDA CPML update on a structured profile.
+cpp_name=cpp_cpml_7x6x8_s3
+"${ROOT}/build/fdtd_case_generator" "${DATA}/${cpp_name}_case.bin" 7 6 8 \
+  --pattern random --pml-width 2 --seed 17
+"${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
+  --input "${DATA}/${cpp_name}_case.bin" --steps 3 \
+  --output "${DATA}/${cpp_name}_roundtrip.bin" \
+  --expected "${DATA}/${cpp_name}_expected.bin"
+cmp "${DATA}/${cpp_name}_case.bin" "${DATA}/${cpp_name}_roundtrip.bin"
+"${BIN}" "${DATA}/${cpp_name}_case.bin" "${DATA}/${cpp_name}_cuda.bin" 3
+"${PY}" "${ROOT}/tests/compare_state.py" \
+  "${DATA}/${cpp_name}_expected.bin" "${DATA}/${cpp_name}_cuda.bin"
+
 # Named short-sequence cases are real executions, rather than labels for a
 # planned test.  They keep the coverage table directly auditable while using
 # small domains and short temporal prefixes.
