@@ -23,12 +23,17 @@ def main():
     shape_b, b = read_state(args.actual)
     if shape_a != shape_b:
         raise SystemExit(f"shape mismatch {shape_a} != {shape_b}")
+    all_equal = True
     for name in a:
         d = np.abs(a[name] - b[name])
         rel = d / (np.abs(a[name]) + np.float32(1e-30))
-        print(f"{name} array_equal={np.array_equal(a[name], b[name])} "
+        equal = np.array_equal(a[name], b[name])
+        all_equal = all_equal and equal
+        print(f"{name} array_equal={equal} "
               f"max_abs={d.max():.9g} max_rel={rel.max():.9g} "
               f"nonzero={np.count_nonzero(a[name] != b[name])}")
+    if not all_equal:
+        raise SystemExit("state comparison failed: at least one array differs")
 
 if __name__ == "__main__":
     main()

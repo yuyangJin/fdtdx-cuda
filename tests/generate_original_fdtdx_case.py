@@ -155,6 +155,21 @@ def main() -> None:
                   (3, nx, ny, nz), (3, nx, ny, nz))
         loaded = [value.reshape(shape) for value, shape in zip(loaded, shapes)]
         E, H, psi_E, psi_H, a, b, invk, inv_eps, inv_mu, sigma_E, sigma_H = loaded
+        # The runtime format stores the CPML recurrence arrays rather than
+        # alpha/kappa/sigma. Reconstruct an equivalent profile before calling
+        # the unmodified fdtdx curl implementation. For
+        # L=-log(b)/(dt/eps0), r=a/(b-1), and kappa=1/invk,
+        # sigma=r*L*kappa**2 and alpha=L-sigma/kappa.
+        dt_over_eps0 = np.float32(config.time_step_duration / eps0)
+        kappa = (1.0 / invk).astype(np.float32)
+        delta = (b - np.float32(1.0)).astype(np.float32)
+        active = delta != 0.0
+        decay = np.zeros_like(b, dtype=np.float32)
+        decay[active] = (-np.log1p(delta[active]) / dt_over_eps0).astype(np.float32)
+        ratio = np.zeros_like(a, dtype=np.float32)
+        ratio[active] = (a[active] / delta[active]).astype(np.float32)
+        sigma = (ratio * decay * kappa * kappa).astype(np.float32)
+        alpha = (decay - sigma / kappa).astype(np.float32)
 
     source_e = source_h = None
     source_z = -1
