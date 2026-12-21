@@ -7,6 +7,9 @@
 ## 目标和基本要求
 
 - 保持 fdtdx 的离散方程、边界条件、source、detector 和材料定义数学等价。
+- 最终运行实现和发布二进制必须是纯 C++/CUDA，不得依赖 JAX、Python 或
+  Python runtime。测试目录可以使用未修改 fdtdx 的 Python/JAX reference，
+  但 reference 生成器不能进入 CUDA binary 的运行路径。
 - 每个移植或优化都必须有独立的 Git 分支、提交和验证记录。
 - 性能结果必须区分完整端到端时间、GPU kernel 时间、编译时间和 I/O 时间。
 - 精度结果必须记录 `array_equal`、最大绝对误差、相对误差和测试输入规模。
@@ -141,6 +144,14 @@ git push origin dev
 ```
 
 ## FDTD 专用验收要求
+
+### 纯 C++/CUDA 边界
+
+- `src/` 和 `Makefile` 中不得引入 JAX、Python 或 fdtdx Python 包。
+- 每次涉及构建或运行入口的修改都必须通过
+  `tests/check_pure_cuda_runtime.sh`。
+- `tests/` 中的 JAX 代码只能生成独立 reference，不能被描述为最终移植
+  实现的一部分。
 
 ### 正确性
 
