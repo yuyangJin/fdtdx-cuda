@@ -36,3 +36,11 @@ make CUDA_ARCH=sm_80
 - 这是第一阶段核心移植，尚未提供完整 fdtdx Python 对象接口。
 - CUDA 与 JAX 长时间传播的浮点运算顺序还没有达到跨后端 bitwise 一致。
 - 任何性能数字必须明确区分 kernel 时间和完整端到端时间。
+
+## 精度验证
+
+精度 reference 必须是没有修改过的原始 fdtdx。验证分为 kernel/代码区域、
+单步和短序列、完整端到端三层。测例清单在
+`tests/precision_cases.json`，规则和误差报告格式在
+`docs/precision_strategy.md`。每次局部优化优先运行前两层，改变数据布局、
+边界、source、detector 或浮点顺序时必须升级到端到端验证。
