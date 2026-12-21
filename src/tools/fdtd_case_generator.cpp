@@ -1,3 +1,4 @@
+#include "fdtdx_cuda/case_io.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -9,7 +10,7 @@
 #include <string>
 #include <vector>
 
-struct Header { std::int32_t nx, ny, nz; };
+using Header = fdtdx_cuda::GridShape;
 static_assert(sizeof(Header) == 12, "state header must be three int32 values");
 
 static void usage(const char* program) {
@@ -280,16 +281,12 @@ int main(int argc, char** argv) {
         else source_h[q] = value;
       }
     }
-    std::ofstream source(source_output, std::ios::binary);
-    if (!source) { std::cerr << "cannot open source output: " << source_output << '\n'; return 1; }
-    source.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    source.write(reinterpret_cast<const char*>(&source_steps), sizeof(source_steps));
-    source.write(reinterpret_cast<const char*>(&source_z), sizeof(source_z));
-    source.write(reinterpret_cast<const char*>(source_e.data()),
-                 static_cast<std::streamsize>(source_e.size() * sizeof(float)));
-    source.write(reinterpret_cast<const char*>(source_h.data()),
-                 static_cast<std::streamsize>(source_h.size() * sizeof(float)));
-    if (!source) { std::cerr << "failed while writing source output\n"; return 1; }
+    std::string source_error;
+    if (!fdtdx_cuda::write_source_file(source_output, header, source_steps, source_z,
+                                       source_e, source_h, &source_error)) {
+      std::cerr << source_error << '\n';
+      return 1;
+    }
   }
   if (!detector_output.empty()) {
     constexpr float pi = 3.14159265358979323846f;
@@ -300,14 +297,12 @@ int main(int argc, char** argv) {
       phase[2 * step] = std::cos(angle);
       phase[2 * step + 1] = std::sin(angle);
     }
-    std::ofstream detector(detector_output, std::ios::binary);
-    if (!detector) { std::cerr << "cannot open detector output: " << detector_output << '\n'; return 1; }
-    detector.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    detector.write(reinterpret_cast<const char*>(&detector_steps), sizeof(detector_steps));
-    detector.write(reinterpret_cast<const char*>(&monitor_z), sizeof(monitor_z));
-    detector.write(reinterpret_cast<const char*>(phase.data()),
-                   static_cast<std::streamsize>(phase.size() * sizeof(float)));
-    if (!detector) { std::cerr << "failed while writing detector output\n"; return 1; }
+    std::string detector_error;
+    if (!fdtdx_cuda::write_detector_file(detector_output, header, detector_steps,
+                                         monitor_z, phase, &detector_error)) {
+      std::cerr << detector_error << '\n';
+      return 1;
+    }
   }
   std::cout << "generated=" << output << " shape=" << nx << 'x' << ny << 'x' << nz
             << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false")

@@ -18,4 +18,6 @@ set_target_properties(fdtd_step_kernel PROPERTIES
   CUDA_SEPARABLE_COMPILATION ON)
 
 add_executable(fdtd_case_generator src/tools/fdtd_case_generator.cpp)
+target_include_directories(fdtd_case_generator PRIVATE include)
+target_link_libraries(fdtd_case_generator PRIVATE fdtd_case_io)
 target_compile_options(fdtd_case_generator PRIVATE -O3)

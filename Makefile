@@ -15,9 +15,9 @@ build/fdtd_case_io.o: src/host/case_io.cpp include/fdtdx_cuda/case_io.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iinclude -c $< -o $@
 
-build/fdtd_case_generator: src/tools/fdtd_case_generator.cpp
+build/fdtd_case_generator: src/tools/fdtd_case_generator.cpp build/fdtd_case_io.o
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $< -o $@
+	$(CXX) $(CXXFLAGS) -Iinclude $< build/fdtd_case_io.o -o $@
 
 # Keep binaries from different GPU architectures from being silently reused.
 # The pattern target removes the previous architecture marker, so changing

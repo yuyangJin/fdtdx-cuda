@@ -149,4 +149,50 @@ bool read_detector_file(const std::string& path, DetectorData& output,
   return true;
 }
 
+bool write_source_file(const std::string& path, const GridShape& shape,
+                       std::int32_t steps, std::int32_t source_z,
+                       const std::vector<float>& source_e,
+                       const std::vector<float>& source_h,
+                       std::string* error) {
+  const std::size_t cells = cell_count(shape);
+  if (cells == 0 || steps <= 0 || source_z < 0 || source_z >= shape.nz) {
+    return fail(error, "invalid source metadata");
+  }
+  const std::size_t plane = static_cast<std::size_t>(shape.nx) * shape.ny;
+  const std::size_t count = static_cast<std::size_t>(steps) * 3 * plane;
+  if (source_e.size() != count || source_h.size() != count) {
+    return fail(error, "invalid source array sizes");
+  }
+  std::ofstream output(path, std::ios::binary);
+  if (!output) return fail(error, "failed to open source output");
+  output.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
+  output.write(reinterpret_cast<const char*>(&steps), sizeof(steps));
+  output.write(reinterpret_cast<const char*>(&source_z), sizeof(source_z));
+  output.write(reinterpret_cast<const char*>(source_e.data()),
+               static_cast<std::streamsize>(source_e.size() * kFloatBytes));
+  output.write(reinterpret_cast<const char*>(source_h.data()),
+               static_cast<std::streamsize>(source_h.size() * kFloatBytes));
+  if (!output) return fail(error, "failed to write source");
+  return true;
+}
+
+bool write_detector_file(const std::string& path, const GridShape& shape,
+                         std::int32_t steps, std::int32_t monitor_z,
+                         const std::vector<float>& phase,
+                         std::string* error) {
+  if (cell_count(shape) == 0 || steps <= 0 || monitor_z < 0 ||
+      monitor_z + 1 >= shape.nz || phase.size() != static_cast<std::size_t>(steps) * 2) {
+    return fail(error, "invalid detector metadata or phase array sizes");
+  }
+  std::ofstream output(path, std::ios::binary);
+  if (!output) return fail(error, "failed to open detector output");
+  output.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
+  output.write(reinterpret_cast<const char*>(&steps), sizeof(steps));
+  output.write(reinterpret_cast<const char*>(&monitor_z), sizeof(monitor_z));
+  output.write(reinterpret_cast<const char*>(phase.data()),
+               static_cast<std::streamsize>(phase.size() * kFloatBytes));
+  if (!output) return fail(error, "failed to write detector");
+  return true;
+}
+
 }  // namespace fdtdx_cuda

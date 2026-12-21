@@ -65,5 +65,14 @@ bool read_source_file(const std::string& path, SourceData& output,
                       std::string* error = nullptr);
 bool read_detector_file(const std::string& path, DetectorData& output,
                         std::string* error = nullptr);
+bool write_source_file(const std::string& path, const GridShape& shape,
+                       std::int32_t steps, std::int32_t source_z,
+                       const std::vector<float>& source_e,
+                       const std::vector<float>& source_h,
+                       std::string* error = nullptr);
+bool write_detector_file(const std::string& path, const GridShape& shape,
+                         std::int32_t steps, std::int32_t monitor_z,
+                         const std::vector<float>& phase,
+                         std::string* error = nullptr);
 
 }  // namespace fdtdx_cuda

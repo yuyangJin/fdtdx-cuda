@@ -1,6 +1,5 @@
 #include "fdtdx_cuda/case_io.hpp"
 
-#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -11,24 +10,14 @@ bool write_aux_files(const char* source_path, const char* detector_path) {
   const int source_z = 1;
   const int plane = shape.nx * shape.ny;
   std::vector<float> source(static_cast<std::size_t>(steps) * 3 * plane, 1.25f);
-  std::ofstream source_file(source_path, std::ios::binary);
-  source_file.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
-  source_file.write(reinterpret_cast<const char*>(&steps), sizeof(steps));
-  source_file.write(reinterpret_cast<const char*>(&source_z), sizeof(source_z));
-  source_file.write(reinterpret_cast<const char*>(source.data()),
-                    static_cast<std::streamsize>(source.size() * sizeof(float)));
-  source_file.write(reinterpret_cast<const char*>(source.data()),
-                    static_cast<std::streamsize>(source.size() * sizeof(float)));
+  std::string error;
+  if (!fdtdx_cuda::write_source_file(source_path, shape, steps, source_z,
+                                     source, source, &error)) return false;
 
   const int monitor_z = 2;
   std::vector<float> phase(static_cast<std::size_t>(steps) * 2, 0.5f);
-  std::ofstream detector_file(detector_path, std::ios::binary);
-  detector_file.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
-  detector_file.write(reinterpret_cast<const char*>(&steps), sizeof(steps));
-  detector_file.write(reinterpret_cast<const char*>(&monitor_z), sizeof(monitor_z));
-  detector_file.write(reinterpret_cast<const char*>(phase.data()),
-                      static_cast<std::streamsize>(phase.size() * sizeof(float)));
-  return static_cast<bool>(source_file) && static_cast<bool>(detector_file);
+  return fdtdx_cuda::write_detector_file(detector_path, shape, steps, monitor_z,
+                                         phase, &error);
 }
 }  // namespace
 

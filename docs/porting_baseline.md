@@ -13,7 +13,8 @@
 
 1. 建立独立的 C++ 状态和二进制格式接口（已完成 `feat#30-cpp-case-api` 的
    case/state 读写层，并在 `feat#31-cpp-source-detector-api` 接入 source 和
-   detector binary 读写）
+   detector binary 读写，再在 `feat#32-cpp-source-detector-writer` 让 C++
+   generator 复用同一组 writer）
 2. 复制 fdtdx 材料和 CPML 参数生成逻辑
 3. 接入 source waveform 生成
 4. 接入 detector 和 bitwise 归约
