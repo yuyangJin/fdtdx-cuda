@@ -23,21 +23,27 @@ __global__ void update_e_kernel(const float* H, const float* psi, const float* b
                                 float* E_out, float* psi_out,
                                 const float* src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
+  extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
+  int lane = threadIdx.x, stride = blockDim.x;
+  if (q < n) { tile[lane] = H[q]; tile[stride + lane] = H[n + q]; tile[2*stride + lane] = H[2*n + q]; }
+  __syncthreads();
   if (q >= n) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
   int qm_i = idx3(im, j, k, nx, ny, nz), qm_j = idx3(i, jm, k, nx, ny, nz);
   int qm_k = k == 0 ? -1 : q - 1;
   int N = n;
-  int Hx = q, Hy = N + q, Hz = 2 * N + q;
-  float dyHz = H[Hz] - H[2*N + qm_j];
-  float dzHy = H[Hy] - (qm_k < 0 ? 0.0f : H[N + qm_k]);
-  float dzHx = H[Hx] - (qm_k < 0 ? 0.0f : H[qm_k]);
-  float dxHz = H[Hz] - H[2*N + qm_i];
-  float dxHy = H[Hy] - H[N + qm_i];
-  float dyHx = H[Hx] - H[qm_j];
+  float h0 = tile[lane], h1 = tile[stride + lane], h2 = tile[2*stride + lane];
+  float prev0 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[lane-1] : H[qm_k]);
+  float prev1 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[stride + lane-1] : H[N + qm_k]);
+  float dyHz = h2 - H[2*N + qm_j];
+  float dzHy = h1 - prev1;
+  float dzHx = h0 - prev0;
+  float dxHz = h2 - H[2*N + qm_i];
+  float dxHy = h1 - H[N + qm_i];
+  float dyHx = h0 - H[qm_j];
   float p0 = b[N + q] * psi[q] + a[N + q] * dyHz;
   float p1 = b[2*N + q] * psi[N + q] + a[2*N + q] * dzHy;
   float p2 = b[2*N + q] * psi[2*N + q] + a[2*N + q] * dzHx;
@@ -69,8 +75,12 @@ __global__ void update_h_kernel(const float* E, const float* psi, const float* b
                                 float* H_out, float* psi_out,
                                 const float* src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
+  extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
+  int lane = threadIdx.x, stride = blockDim.x;
+  if (q < n) { tile[lane] = E[q]; tile[stride + lane] = E[n + q]; tile[2*stride + lane] = E[2*n + q]; }
+  __syncthreads();
   if (q >= n) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
@@ -78,12 +88,15 @@ __global__ void update_h_kernel(const float* E, const float* psi, const float* b
   int qp_k = k + 1 == nz ? -1 : q + 1;
   int N = n;
   int Ex = q, Ey = N + q, Ez = 2 * N + q;
-  float dyEz = E[Ez + (qp_j-q)] - E[Ez];
-  float dzEy = (qp_k < 0 ? 0.0f : E[Ey + (qp_k-q)]) - E[Ey];
-  float dzEx = (qp_k < 0 ? 0.0f : E[Ex + (qp_k-q)]) - E[Ex];
-  float dxEz = E[Ez + (qp_i-q)] - E[Ez];
-  float dxEy = E[Ey + (qp_i-q)] - E[Ey];
-  float dyEx = E[Ex + (qp_j-q)] - E[Ex];
+  float e0 = tile[lane], e1 = tile[stride + lane], e2 = tile[2*stride + lane];
+  float next0 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[lane+1] : E[qp_k]);
+  float next1 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[stride + lane+1] : E[N + qp_k]);
+  float dyEz = E[Ez + (qp_j-q)] - e2;
+  float dzEy = next1 - e1;
+  float dzEx = next0 - e0;
+  float dxEz = E[Ez + (qp_i-q)] - e2;
+  float dxEy = E[Ey + (qp_i-q)] - e1;
+  float dyEx = E[Ex + (qp_j-q)] - e0;
   float p0 = b[4*N+q] * psi[q] + a[4*N+q] * dyEz;
   float p1 = b[5*N+q] * psi[N+q] + a[5*N+q] * dzEy;
   float p2 = b[5*N+q] * psi[2*N+q] + a[5*N+q] * dzEx;
@@ -347,11 +360,11 @@ int main(int argc, char** argv) {
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
   for (int it = 0; it < steps; ++it) {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
-    else update_e_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
+    else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dE, dEo); std::swap(dpE, dpEo);
     if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
-    else update_h_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+    else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
     std::swap(dH, dHo); std::swap(dpH, dpHo);
     if (have_detector) {
