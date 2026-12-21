@@ -17,11 +17,11 @@ __device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz)
 __device__ __forceinline__ int prev_periodic(int x, int n) { return x == 0 ? n - 1 : x - 1; }
 __device__ __forceinline__ int next_periodic(int x, int n) { return x + 1 == n ? 0 : x + 1; }
 
-__global__ void update_e_kernel(const float* H, const float* psi, const float* b,
-                                const float* a, const float* invk, const float* E,
-                                const float* inv_eps, const float* sigma_e,
-                                float* E_out, float* psi_out,
-                                const float* src, int src_z, int plane, int time_step,
+__global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
+                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
+                                const float* __restrict__ inv_eps, const float* __restrict__ sigma_e,
+                                float* __restrict__ E_out, float* __restrict__ psi_out,
+                                const float* __restrict__ src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
   extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
@@ -69,11 +69,11 @@ __global__ void update_e_kernel(const float* H, const float* psi, const float* b
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
-__global__ void update_h_kernel(const float* E, const float* psi, const float* b,
-                                const float* a, const float* invk, const float* H,
-                                const float* inv_mu, const float* sigma_h,
-                                float* H_out, float* psi_out,
-                                const float* src, int src_z, int plane, int time_step,
+__global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
+                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
+                                const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
+                                float* __restrict__ H_out, float* __restrict__ psi_out,
+                                const float* __restrict__ src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
   extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
