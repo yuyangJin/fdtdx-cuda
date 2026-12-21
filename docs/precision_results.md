@@ -193,3 +193,22 @@ cpp_stepper_source_detector_bitwise_equal=true
 比较覆盖完整 E、H、`psi_E`、`psi_H` state binary 和四个 detector phasor
 float32。这个工作证明了可复用 C++ runtime 接口的数学路径与已有 CLI 等价，
 没有把接口调用的结果写成新的性能提升。
+
+## 2026-12-22 C++ stepper CUDA Graph 调度
+
+`feat#39-cpp-stepper-cuda-graph` 为 `StepperOptions::enable_cuda_graph` 增加了
+对象 API 的 Graph 路径。没有 source 或 detector 时，`run` 捕获两个 E/H 时间步
+并对奇数步提交一个 tail Graph。source/detector 仍走普通 stream，因为它们的
+样本索引必须随时间步变化。若同一个对象先调用 `step` 再调用 Graph 批次，
+Graph 指针方向会被标记为失效，后续自动回退普通 stream。
+
+A100 回归结果如下：
+
+```text
+cpp_stepper_graph_bitwise_equal=true
+mixed_graph_fallback_bitwise_equal=true
+```
+
+两项比较分别覆盖 7 步纯传播 Graph，以及先单步再批量运行的混合调用。状态
+文件与现有 CLI 逐字节一致。该项验证了调度接口等价，当前没有单独报告对象
+API 的 speedup。

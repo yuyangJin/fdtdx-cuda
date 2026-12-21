@@ -23,6 +23,7 @@
 <tr><td>CUDA Graph</td><td>把两个时间步的 E/H kernel 捕获成一个 Graph，减少 CPU launch 次数。奇数步使用单步 tail Graph。</td><td>相对 z-profile 加材料 ID 的基线为 1.0047 倍，约 0.46% 提升。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>纯 C++ setup API</td><td>抽出 case、source、detector、waveform、CPML 和材料系数的读写与生成接口。</td><td>输入 binary 与拆分前 generator 逐字节一致。接口 smoke 和 hash regression 通过。</td><td class="ok">A100 GPU 回归通过</td></tr>
 <tr><td>可复用 C++ CUDA stepper API</td><td>新增 <code>CudaStepper</code> 对象，直接在 C++ 进程中管理 CUDA 状态、执行 E/H 时间步，并接收 source 和 detector。</td><td>对象 API 与 CLI 在 9×8×11、8 步 Gaussian uniform source + detector 测例上状态和 phasor 逐字节一致。</td><td class="ok">A100 bitwise 通过</td></tr>
+<tr><td>对象 API 的 CUDA Graph</td><td>为无 source/detector 的纯传播批次增加两步 Graph 和奇数步 tail Graph，混合单步调用时自动回退普通 stream。</td><td>7 步对象 API Graph 输出与 CLI 逐字节一致，混合调用回退也与 CLI 一致。没有把这个接口回归写成新的 speedup。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>最终目标</td><td>完整 fdtdx 对象接口，数学等价的纯 C++/CUDA runtime，50–100 倍性能提升。</td><td>当前正式优化约 1.71 倍，尚未达到目标。</td><td class="pending">进行中</td></tr>
 </tbody></table>
 
@@ -59,7 +60,7 @@
 <table><thead><tr><th>层级</th><th>测例</th><th>结果</th><th>说明</th></tr></thead><tbody><tr><td>host setup</td><td>case/source/detector API、材料和 CPML smoke</td><td class="ok">通过</td><td>数组长度、元数据、writer/reader 和 SHA-256 均检查。</td></tr><tr><td>可复用 C++ CUDA stepper</td><td>9 × 8 × 11，8 步，Gaussian uniform source + detector</td><td class="ok">逐字节一致</td><td><code>CudaStepper</code> 与现有 CLI 的 E/H/psi 状态和 detector phasor 均通过 <code>cmp</code>。该验证证明接口等价，没有给出额外 speedup。</td></tr><tr><td>kernel 短序列</td><td>随机、零场、lossless、有损、周期边界、CPML、source、detector</td><td class="ok">通过</td><td>对原始未修改 fdtdx reference 做逐元素比较。</td></tr><tr><td>长序列 M</td><td>80 × 80 × 600，16,784 步</td><td class="ok">通过于 feat#29</td><td>z-profile、material ID 和 CUDA Graph 输出通过逐字节比较。</td></tr><tr><td>新 setup API GPU 复核</td><td>feat#31 至 feat#36</td><td class="ok">A100 GPU 回归通过</td><td>完整 precision suite 退出码为 0，setup API 生成的数据已进入 GPU 回归。</td></tr></tbody></table>
 
 <h2>当前限制和下一步</h2>
-<ul><li>完整 fdtdx Python 对象模型还没有全部映射到 C++ 对象。当前 CudaStepper 已覆盖核心状态推进、source 和 detector。</li><li>当前材料路径覆盖各向同性和已有的分量布局，色散材料、ADE 以及更一般的材料张量仍未完成。</li><li>多 GPU 域分解、halo exchange、通信同步和 detector 汇总还未实现。</li><li>当前正式性能提升约 1.71 倍，50–100 倍目标尚未达到。</li><li>最近 GPU 回归已在 <code>octave</code> 的 A100 上完成，作业 333952、333953 和 333958 均退出码为 0。</li></ul>
+<ul><li>完整 fdtdx Python 对象模型还没有全部映射到 C++ 对象。当前 CudaStepper 已覆盖核心状态推进、source 和 detector。</li><li>当前材料路径覆盖各向同性和已有的分量布局，色散材料、ADE 以及更一般的材料张量仍未完成。</li><li>多 GPU 域分解、halo exchange、通信同步和 detector 汇总还未实现。</li><li>当前正式性能提升约 1.71 倍，50–100 倍目标尚未达到。</li><li>最近 GPU 回归已在 <code>octave</code> 的 A100 上完成，作业 333952、333953、333958 和 333967 均退出码为 0。</li></ul>
 
-<p class="footer">生成依据为仓库中的提交、测试脚本和 A100 测量记录。仍未验证的项目会明确标注，已完成的 GPU 回归对应 octave 分区作业 333952、333953 和 333958。</p>
+<p class="footer">生成依据为仓库中的提交、测试脚本和 A100 测量记录。仍未验证的项目会明确标注，已完成的 GPU 回归对应 octave 分区作业 333952、333953、333958 和 333967。</p>
 </main></body></html>
