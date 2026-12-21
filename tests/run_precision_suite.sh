@@ -32,3 +32,6 @@ run_case impulse_9x8x11_s4 9 8 11 4 2 "" impulse
 run_case extreme_7x10x13_s2 7 10 13 2 3 "" extreme
 run_case impulse_lossless_12x9x14_s8 12 9 14 8 4 --lossless impulse
 run_case zero_lossy_10x12x8_s5 10 12 8 5 5 "" zero
+run_case degenerate_x1_1x7x9_s3 1 7 9 3 6 "" impulse
+run_case degenerate_y1_8x1x9_s3 8 1 9 3 7 "" impulse
+run_case thin_z_7x9x2_s4 7 9 2 4 8 "" random

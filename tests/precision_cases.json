@@ -15,7 +15,10 @@
       "impulse_9x8x11_s4",
       "extreme_7x10x13_s2",
       "impulse_lossless_12x9x14_s8",
-      "zero_lossy_10x12x8_s5"
+      "zero_lossy_10x12x8_s5",
+      "degenerate_x1_1x7x9_s3",
+      "degenerate_y1_8x1x9_s3",
+      "thin_z_7x9x2_s4"
     ],
     "short_sequence": [
       "random_17x13x23_1step",
