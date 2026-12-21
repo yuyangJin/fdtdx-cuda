@@ -28,4 +28,6 @@ run_prefix_family impulse impulse "" 8
 run_prefix_family extreme extreme "" 4
 run_prefix_family impulse_lossless impulse --lossless 8
 run_prefix_family random random "" 4
-echo "stepwise_precision_passed families=4 prefixes=24 shape=${NX}x${NY}x${NZ}"
+run_prefix_family checkerboard checkerboard "" 4
+run_prefix_family sparse sparse "" 4
+echo "stepwise_precision_passed families=6 prefixes=32 shape=${NX}x${NY}x${NZ}"

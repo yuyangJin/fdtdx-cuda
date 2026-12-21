@@ -38,7 +38,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=20261221)
     ap.add_argument("--lossless", action="store_true")
-    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme"), default="random")
+    ap.add_argument("--pattern", choices=("random", "zero", "impulse", "extreme", "checkerboard", "sparse"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     args = ap.parse_args()
@@ -67,6 +67,23 @@ def main() -> None:
         H = rand(3, -1e4, 1e4)
         psi_E = rand(6, -1e-7, 1e-7)
         psi_H = rand(6, -1e3, 1e3)
+    elif args.pattern == "checkerboard":
+        # Alternating signs exercise all six nearest-neighbour differences and
+        # make periodic wrap-around contributions observable.
+        ii, jj, kk = np.indices(shape)
+        sign = ((ii + jj + kk) & 1) * 2 - 1
+        E = np.stack([(0.25 * sign), (-0.5 * sign), (0.75 * sign)]).astype(np.float32)
+        H = np.stack([(-0.35 * sign), (0.6 * sign), (-0.9 * sign)]).astype(np.float32)
+        psi_E = np.stack([(0.01 * sign)] * 6).astype(np.float32)
+        psi_H = np.stack([(-0.02 * sign)] * 6).astype(np.float32)
+    elif args.pattern == "sparse":
+        # Several non-coincident points exercise independent propagation paths.
+        E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
+        points = [(0, 0, 0), (nx // 2, ny // 2, nz // 2),
+                  (max(nx - 1, 0), max(ny - 1, 0), max(nz - 1, 0))]
+        for p, value in zip(points, (0.125, -0.375, 0.875)):
+            E[0, p[0], p[1], p[2]] = np.float32(value)
+            H[2, p[0], p[1], p[2]] = np.float32(-value)
     alpha = rand(6, 0.01, 0.03)
     kappa = rand(6, 1.0, 1.3)
     sigma = rand(6, 0.001, 0.011)

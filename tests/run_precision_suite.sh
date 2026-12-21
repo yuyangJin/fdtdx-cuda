@@ -38,3 +38,8 @@ run_case zero_lossy_10x12x8_s5 10 12 8 5 5 "" zero
 run_case degenerate_x1_1x7x9_s3 1 7 9 3 6 "" impulse
 run_case degenerate_y1_8x1x9_s3 8 1 9 3 7 "" impulse
 run_case thin_z_7x9x2_s4 7 9 2 4 8 "" random
+# Spatially structured fields catch neighbor-order and periodic-wrap errors
+# that independent random values can leave hidden through cancellation.
+run_case checkerboard_10x9x8_s3 10 9 8 3 10 "" checkerboard
+run_case sparse_12x10x9_s6 12 10 9 6 11 "" sparse
+run_case checkerboard_lossless_9x8x7_s4 9 8 7 4 12 --lossless checkerboard
