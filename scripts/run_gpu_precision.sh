@@ -7,9 +7,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/load_env.sh"
 
 # GPU workloads for this project must run on an A100 in the octave partition.
-# Fail early when this entrypoint is accidentally launched from a CPU partition.
-if [[ -n "${SLURM_JOB_PARTITION:-}" && "${SLURM_JOB_PARTITION}" != "octave" ]]; then
-  echo "run_gpu_precision: expected Slurm partition octave, got ${SLURM_JOB_PARTITION}" >&2
+# Fail early when this entrypoint is launched outside the required GPU partition.
+# Requiring the variable to be present also prevents accidental login-node runs.
+if [[ "${SLURM_JOB_PARTITION:-}" != "octave" ]]; then
+  echo "run_gpu_precision: expected Slurm partition octave, got ${SLURM_JOB_PARTITION:-unset}" >&2
   exit 2
 fi
 
