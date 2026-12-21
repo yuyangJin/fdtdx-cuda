@@ -18,6 +18,9 @@ def main() -> None:
     data = json.loads(path.read_text())
     if data.get("reference") != "unmodified-fdtdx":
         raise SystemExit("precision reference must be unmodified-fdtdx")
+    policy = path.with_name("check_reference_policy.py")
+    if not policy.exists():
+        raise SystemExit("missing executable reference-policy guard")
     tiers = data.get("tiers", {})
     if set(tiers) != REQUIRED_TIERS:
         raise SystemExit(f"tiers must be {sorted(REQUIRED_TIERS)}")
