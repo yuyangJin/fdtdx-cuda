@@ -18,7 +18,7 @@
    `SourceSpec` waveform 生成，再在 `feat#34-cpp-detector-api` 提供
    `DetectorSpec` phase 生成，并在 `feat#35-cpp-material-cpml-api` 提供可复用的
    CPML 和材料系数生成，当前分支还通过 `write_case_file` 统一完整 case
-   binary 写入）
+   binary 写入（`feat#36-cpp-case-writer`）
 2. 复制 fdtdx 材料和 CPML 参数生成逻辑（当前已覆盖各向同性系数生成，完整
    fdtdx 材料对象和色散/ADE 模型仍未完成）
 3. 接入 source waveform 生成
