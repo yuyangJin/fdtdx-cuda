@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "${ROOT}/scripts/load_env.sh"
+CASE="${1:-/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_case.bin}"
+STEPS="${2:-16784}"
+REPEATS="${3:-3}"
+BIN="${ROOT}/build/fdtd_step_kernel"
+times=()
+for run in $(seq 1 "${REPEATS}"); do
+  output="/tmp/fdtdx_cuda_benchmark_${SLURM_JOB_ID:-local}_${run}.bin"
+  line="$(${BIN} "${CASE}" "${output}" "${STEPS}" 2>&1 | tee /dev/stderr | awk '/^kernel_s / {print $2}')"
+  times+=("${line}")
+done
+mean="$(printf '%s\n' "${times[@]}" | awk '{sum += $1} END {printf "%.7f", sum/NR}')"
+printf 'kernel_times_s=%s\nmean_kernel_s=%s\n' "$(IFS=/; echo "${times[*]}")" "${mean}"
