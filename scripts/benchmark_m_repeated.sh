@@ -11,6 +11,7 @@ for run in $(seq 1 "${REPEATS}"); do
   output="/tmp/fdtdx_cuda_benchmark_${SLURM_JOB_ID:-local}_${run}.bin"
   line="$(${BIN} "${CASE}" "${output}" "${STEPS}" 2>&1 | tee /dev/stderr | awk '/^kernel_s / {print $2}')"
   times+=("${line}")
+  rm -f "${output}" "${output}.phasor"
 done
 mean="$(printf '%s\n' "${times[@]}" | awk '{sum += $1} END {printf "%.7f", sum/NR}')"
 printf 'kernel_times_s=%s\nmean_kernel_s=%s\n' "$(IFS=/; echo "${times[*]}")" "${mean}"
