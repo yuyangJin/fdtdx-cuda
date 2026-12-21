@@ -164,3 +164,21 @@ x/y halo 数据，或改变时间推进和通信分解，单纯调整线程块�
 确定性的 float32 累加顺序以保证 phasor bitwise 一致，检测器归约本身没有使用
 并行浮点归约。上述 M 规模 benchmark 未启用 detector，kernel 时间不包含该额外
 路径。
+
+## CUDA Graph 实验（分支 `feat#22-cuda-graph`）
+
+为减少每个时间步两次 kernel launch 的 host 调度开销，实验性加入了
+`--cuda-graph`。该选项只在没有 source、detector、checkpoint 和 trace 时启用，
+捕获完整的 E/H 指针交换序列，再提交一个 CUDA Graph。16 步随机测例和完整 M
+输入都与普通路径逐字节一致。
+
+A100 测量显示当前 kernel 规模下 Graph 没有带来收益。
+
+| 测试 | 普通路径 | CUDA Graph | 变化 |
+|---|---:|---:|---:|
+| M 输入，1000 步 | 0.826026 s | 0.834948 s | 慢 1.1% |
+| M 输入，16,784 步 | 13.845 s 基线 | 14.076180 s | 慢约 1.7% |
+
+因此该实验保留在独立分支中，正式路径继续使用普通 kernel launch。它证明了
+当前实现的 launch 开销不足以抵消 Graph 调度开销，后续若采用持久化 kernel 或
+更大粒度的时间推进，可以重新评估这一方向。

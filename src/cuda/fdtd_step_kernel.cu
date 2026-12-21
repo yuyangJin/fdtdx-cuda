@@ -279,7 +279,7 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false;
+  bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -288,6 +288,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--cuda-graph") == 0) cuda_graph = true;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
       if (ai + 1 >= argc) {
         std::fprintf(stderr, "--checkpoint-prefix requires a path prefix\n");
@@ -316,7 +317,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--cuda-graph] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -453,38 +454,66 @@ int main(int argc, char** argv) {
     out.write((char*)pE.data(), pE.size()*nf); out.write((char*)pH.data(), pH.size()*nf);
     return static_cast<bool>(out);
   };
-  cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
-  for (int it = 0; it < steps; ++it) {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
-    else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
-    CUDA_OK(cudaGetLastError());
-    std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
-    else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
-    CUDA_OK(cudaGetLastError());
-    std::swap(dH, dHo); std::swap(dpH, dpHo);
-    if (trace_enabled) trace_cell_kernel<<<1,1>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
-    if (trace_enabled) CUDA_OK(cudaGetLastError());
-    if (!write_checkpoint(it + 1)) {
-      std::fprintf(stderr, "failed to write checkpoint for step %d\n", it + 1);
-      return 1;
+  bool use_cuda_graph = cuda_graph && steps > 0 && src_e.empty() && !have_detector &&
+                        !trace_enabled && checkpoint_prefix.empty();
+  cudaGraph_t graph = nullptr;
+  cudaGraphExec_t graph_exec = nullptr;
+  cudaStream_t graph_stream = nullptr;
+  cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1));
+  if (use_cuda_graph) {
+    // With no source, detector, trace, or checkpoint, every step consists of
+    // the same two field-update launches. Capture the complete pointer-swap
+    // sequence once, then submit it as one graph. Kernel arithmetic and its
+    // execution order are unchanged.
+    CUDA_OK(cudaStreamCreate(&graph_stream));
+    CUDA_OK(cudaEventRecord(ev0, graph_stream));
+    CUDA_OK(cudaStreamBeginCapture(graph_stream, cudaStreamCaptureModeGlobal));
+    for (int it = 0; it < steps; ++it) {
+      if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,graph_stream>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,nullptr,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+      else update_e_kernel<<<blocks,threads,3*threads*sizeof(float),graph_stream>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,nullptr,src_z,plane,it,nx,ny,nz,c,eta0);
+      std::swap(dE, dEo); std::swap(dpE, dpEo);
+      if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,graph_stream>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,nullptr,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+      else update_h_kernel<<<blocks,threads,3*threads*sizeof(float),graph_stream>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,nullptr,src_z,plane,it,nx,ny,nz,c,eta0);
+      std::swap(dH, dHo); std::swap(dpH, dpHo);
     }
-    if (have_detector) {
-      if (fast_detector) {
-        // Keep the detector's float32 accumulation order identical to the
-        // reference detector. A parallel reduction changes rounding and
-        // changes the reported phasor even when the FDTD state is unchanged.
-        // The field update remains fully parallel, while this precision-
-        // preserving detector path uses the same deterministic reduction as
-        // the default detector.
-        phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
-      } else if (record_detector) {
-        phasor_record_kernel<<<detector_blocks,256>>>(dE,drecord,monitor_z,nx,ny,nz,it);
-      } else phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+    CUDA_OK(cudaStreamEndCapture(graph_stream, &graph));
+    CUDA_OK(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    CUDA_OK(cudaGraphLaunch(graph_exec, graph_stream));
+    std::fprintf(stderr, "cuda_graph=enabled steps %d\n", steps);
+  } else {
+    CUDA_OK(cudaEventRecord(ev0));
+    for (int it = 0; it < steps; ++it) {
+      if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+      else update_e_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
       CUDA_OK(cudaGetLastError());
+      std::swap(dE, dEo); std::swap(dpE, dpEo);
+      if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
+      else update_h_kernel<<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
+      CUDA_OK(cudaGetLastError());
+      std::swap(dH, dHo); std::swap(dpH, dpHo);
+      if (trace_enabled) trace_cell_kernel<<<1,1>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
+      if (trace_enabled) CUDA_OK(cudaGetLastError());
+      if (!write_checkpoint(it + 1)) {
+        std::fprintf(stderr, "failed to write checkpoint for step %d\n", it + 1);
+        return 1;
+      }
+      if (have_detector) {
+        if (fast_detector) {
+          // Keep the detector's float32 accumulation order identical to the
+          // reference detector. A parallel reduction changes rounding and
+          // changes the reported phasor even when the FDTD state is unchanged.
+          // The field update remains fully parallel, while this precision-
+          // preserving detector path uses the same deterministic reduction as
+          // the default detector.
+          phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        } else if (record_detector) {
+          phasor_record_kernel<<<detector_blocks,256>>>(dE,drecord,monitor_z,nx,ny,nz,it);
+        } else phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        CUDA_OK(cudaGetLastError());
+      }
     }
   }
-  CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
+  CUDA_OK(cudaEventRecord(ev1, graph_stream == nullptr ? 0 : graph_stream)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   if (have_detector) {
@@ -523,5 +552,8 @@ int main(int argc, char** argv) {
   }
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
+  if (graph_exec != nullptr) cudaGraphExecDestroy(graph_exec);
+  if (graph != nullptr) cudaGraphDestroy(graph);
+  if (graph_stream != nullptr) cudaStreamDestroy(graph_stream);
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); return 0;
 }
