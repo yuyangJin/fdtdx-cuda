@@ -1,0 +1,100 @@
+"""Generate a small precision case from unmodified fdtdx.
+
+This file intentionally imports fdtdx's original curl implementation. It must
+not import any optimized curl or CUDA implementation from this repository.
+The output format matches the first-stage CUDA state kernel.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+from pathlib import Path
+
+os.environ.setdefault("JAX_PLATFORMS", "cpu")
+os.environ.setdefault("JAX_ENABLE_X64", "false")
+
+import jax.numpy as jnp
+import numpy as np
+from fdtdx.config import SimulationConfig
+from fdtdx.constants import c as c0, eps0, eta0
+from fdtdx.core.physics.curl import curl_E, curl_H
+
+
+def wrap_pad(x: np.ndarray) -> np.ndarray:
+    y = np.pad(x, ((0, 0), (1, 1), (1, 1), (1, 1)), mode="constant")
+    y[:, 0, 1:-1, 1:-1] = x[:, -1]
+    y[:, -1, 1:-1, 1:-1] = x[:, 0]
+    y[:, 1:-1, 0, 1:-1] = x[:, :, -1]
+    y[:, 1:-1, -1, 1:-1] = x[:, :, 0]
+    return y
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--nx", type=int, default=17)
+    ap.add_argument("--ny", type=int, default=13)
+    ap.add_argument("--nz", type=int, default=23)
+    ap.add_argument("--steps", type=int, default=16)
+    ap.add_argument("--seed", type=int, default=20261221)
+    ap.add_argument("--lossless", action="store_true")
+    ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
+    ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
+    args = ap.parse_args()
+    nx, ny, nz = args.nx, args.ny, args.nz
+    rng = np.random.default_rng(args.seed)
+    shape = (nx, ny, nz)
+    config = SimulationConfig(resolution=5e-9, time=1e-15, dtype=jnp.float32, courant_factor=0.99)
+    c = np.float32(config.courant_number)
+
+    def rand(n: int, lo: float, hi: float) -> np.ndarray:
+        return rng.uniform(lo, hi, size=(n, *shape)).astype(np.float32)
+
+    E = rand(3, -1.0, 1.0)
+    H = rand(3, -1.0, 1.0)
+    psi_E = rand(6, -0.05, 0.05)
+    psi_H = rand(6, -0.05, 0.05)
+    alpha = rand(6, 0.01, 0.03)
+    kappa = rand(6, 1.0, 1.3)
+    sigma = rand(6, 0.001, 0.011)
+    invk = (1.0 / kappa).astype(np.float32)
+    b = np.asarray(jnp.expm1(-config.courant_number * config.resolution / c0 / eps0 * (jnp.asarray(sigma) / kappa + alpha)) + 1, dtype=np.float32)
+    a = np.asarray(jnp.nan_to_num((b - 1) * sigma / (sigma + alpha * kappa) / kappa, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+    inv_eps = rand(3, 0.7, 1.2)
+    inv_mu = np.ones_like(inv_eps) if args.lossless else rand(3, 0.8, 1.1)
+    sigma_E = np.zeros_like(inv_eps) if args.lossless else rand(3, 0.0, 0.02)
+    sigma_H = np.zeros_like(inv_eps) if args.lossless else rand(3, 0.0, 0.02)
+
+    def step(fields):
+        e, h, pe, ph = fields
+        hp = jnp.asarray(wrap_pad(h))
+        curl_h, pe1 = curl_H(config, hp, jnp.asarray(pe), jnp.asarray(alpha), jnp.asarray(kappa), jnp.asarray(sigma), True)
+        factor_e = 1 - c * jnp.asarray(sigma_E) * np.float32(eta0) * jnp.asarray(inv_eps) / 2
+        e1 = factor_e * jnp.asarray(e) + c * curl_h * jnp.asarray(inv_eps)
+        e1 = e1 / (1 + c * jnp.asarray(sigma_E) * np.float32(eta0) * jnp.asarray(inv_eps) / 2)
+        ep = jnp.asarray(wrap_pad(np.asarray(e1)))
+        curl_e, ph1 = curl_E(config, ep, jnp.asarray(ph), jnp.asarray(alpha), jnp.asarray(kappa), jnp.asarray(sigma), True)
+        factor_h = 1 - c * jnp.asarray(sigma_H) / np.float32(eta0) * jnp.asarray(inv_mu) / 2
+        h1 = factor_h * jnp.asarray(h) - c * curl_e * jnp.asarray(inv_mu)
+        h1 = h1 / (1 + c * jnp.asarray(sigma_H) / np.float32(eta0) * jnp.asarray(inv_mu) / 2)
+        return tuple(np.asarray(v, dtype=np.float32) for v in (e1, h1, pe1, ph1))
+
+    fields = (E, H, psi_E, psi_H)
+    for _ in range(args.steps):
+        fields = step(fields)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.expected.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("wb") as f:
+        f.write(struct.pack("3i", nx, ny, nz))
+        for value in (E, H, psi_E, psi_H, a, b, invk, inv_eps, inv_mu, sigma_E, sigma_H):
+            np.asarray(value, dtype=np.float32).tofile(f)
+    with args.expected.open("wb") as f:
+        f.write(struct.pack("3i", nx, ny, nz))
+        for value in fields:
+            np.asarray(value, dtype=np.float32).tofile(f)
+    print(f"reference=unmodified-fdtdx shape={nx}x{ny}x{nz} steps={args.steps} lossless={args.lossless}")
+    print(f"case={args.output} expected={args.expected}")
+
+
+if __name__ == "__main__":
+    main()
