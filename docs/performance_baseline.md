@@ -11,6 +11,15 @@
 
 ## 结果
 
+重复测量命令：
+
+```bash
+scripts/benchmark_m_repeated.sh
+```
+
+脚本默认执行 3 次 M 规模 kernel 计时并计算平均值，也支持传入输入文件、步数
+和重复次数。
+
 | 路径 | 精度状态 | kernel 时间 | wall time |
 |---|---|---:|---:|
 | 当前通用 kernel | 通过原始 fdtdx bitwise 回归 | 14.01 s | 23.37 s |
