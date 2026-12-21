@@ -700,7 +700,7 @@ int main(int argc, char** argv) {
   for (int it = 0; it < steps; ++it) {
     if (zline && z_profile) update_e_zline_kernel<true><<<zline_grid,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     else if (zline) update_e_zline_kernel<false><<<zline_grid,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
-    else if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
+    else if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
     else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
     CUDA_OK(cudaGetLastError());
