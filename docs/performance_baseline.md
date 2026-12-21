@@ -225,3 +225,28 @@ A100 上完整 M 输入执行 16,784 步，重复 3 次：
 相对通用路径平均 speedup 为 **1.709×**，kernel 时间下降 **41.5%**。两条
 完整 16,784 步输出通过 `cmp` 逐字节一致。材料分量不共享分类图时，程序自动
 回退到通用 kernel。
+
+## CUDA Graph 实验（分支 `feat#29-optimized-cuda-graph`）
+
+当前时间推进每个时间步固定执行一个 E kernel 和一个 H kernel。对不含
+source、detector、checkpoint 或 trace 的纯传播任务，`--cuda-graph` 将两个
+时间步捕获成一个 CUDA Graph，并重复提交该图。图中仍然使用原来的 E/H
+kernel、128 threads/block、`--fmad=false` 和相同的交替缓冲区，改变的是提交
+方式，不改变离散方程或线程内浮点运算顺序。奇数步会额外执行一个单步 tail
+图，且已单独验证了缓冲区轮换。
+
+在 `octave` 的 NVIDIA A100-PCIE-40GB 上，输入为完整 M case，网格为
+`80×80×600`，共 3,840,000 个 cell，执行 16,784 步，编译命令为
+`nvcc -O3 --fmad=false -arch=sm_80`。两条路径均自动启用 z-profile 和
+material ID。
+
+| 路径 | 三次 kernel 时间 | 平均 | 相对基线 |
+|---|---|---:|---:|
+| 自动 profile + material ID | 8.108573 / 8.105664 / 8.106394 s | 8.106877 s | 1.000× |
+| 同上 + CUDA Graph | 8.069183 / 8.069219 / 8.069429 s | **8.069277 s** | **1.0047×** |
+
+CUDA Graph 路径相对当前优化基线只减少约 `0.46%` 的 kernel event 时间，说明
+此规模下主要成本仍是 E/H 内存访问和计算，kernel launch 已不是主要瓶颈。两条
+16,784 步输出通过 `cmp` 逐字节一致。另用 7 步随机输入验证了 pair graph 加
+tail graph 的奇数步路径，输出同样逐字节一致。包含 source、detector、checkpoint
+或 trace 时，程序拒绝 `--cuda-graph`，避免捕获固定时间步参数后产生错误结果。

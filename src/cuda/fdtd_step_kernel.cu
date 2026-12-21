@@ -338,7 +338,8 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
 }
 
 int main(int argc, char** argv) {
-  bool lossless = false, fast_detector = false, record_detector = false, z_profile = true, z_profile_explicit = false;
+  bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
+  bool z_profile = true, z_profile_explicit = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -347,6 +348,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
+    else if (std::strcmp(argv[ai], "--cuda-graph") == 0) cuda_graph = true;
     else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
     else if (std::strcmp(argv[ai], "--no-z-profile") == 0) z_profile = false;
     else if (std::strcmp(argv[ai], "--checkpoint-prefix") == 0) {
@@ -377,7 +379,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--z-profile|--no-z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--cuda-graph] [--z-profile|--no-z-profile] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -574,14 +576,21 @@ int main(int argc, char** argv) {
   // later work, but use the reference-order kernel until a bitwise proof is
   // available.
   bool use_lossless = false;
+  if (cuda_graph && (!src_e.empty() || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
+    std::fprintf(stderr, "--cuda-graph requires no source, detector, checkpoint, or trace output\n");
+    return 1;
+  }
   constexpr float c = 0.99f / 1.7320508075688772f; constexpr float eta0 = 376.730313668f;
   // 128 threads gave the best stable time on the A100 PCIe node in the
   // block-size sweep (64/128/256/512).  Each thread owns one cell, so this
   // changes scheduling only and leaves all arithmetic unchanged.
   constexpr int threads = 128;
   int blocks=(n+threads-1)/threads;
+  cudaStream_t stream = nullptr;
+  CUDA_OK(cudaStreamCreate(&stream));
   auto write_checkpoint = [&](int step) -> bool {
     if (checkpoint_prefix.empty()) return true;
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
     std::ostringstream path;
     path << checkpoint_prefix << "_step_" << std::setw(6) << std::setfill('0') << step << ".bin";
     std::ofstream out(path.str(), std::ios::binary);
@@ -596,19 +605,62 @@ int main(int argc, char** argv) {
     out.write((char*)pE.data(), pE.size()*nf); out.write((char*)pH.data(), pH.size()*nf);
     return static_cast<bool>(out);
   };
-  cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0));
-  for (int it = 0; it < steps; ++it) {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads>>>(dH,dpE,db,da,dik,dE,die,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c); 
-    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,d_material_id,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
-    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dH,dpE,db,da,dik,dE,die,nullptr,dse,dEo,dpEo,dsrc_e,src_z,plane,it,nx,ny,nz,c,eta0);
-    CUDA_OK(cudaGetLastError());
+  auto launch_e = [&](cudaStream_t s, float* h_in, float* pe_in, float* e_in,
+                      float* e_out, float* pe_out, int time_step) -> cudaError_t {
+    if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,pml,zero_interior_psi,c);
+    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    return cudaGetLastError();
+  };
+  auto launch_h = [&](cudaStream_t s, float* e_in, float* ph_in, float* h_in,
+                      float* h_out, float* ph_out, int time_step) -> cudaError_t {
+    if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,s>>>(e_in,ph_in,db,da,dik,h_in,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,pml,zero_interior_psi,c);
+    else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    return cudaGetLastError();
+  };
+  cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0, stream));
+  cudaGraphExec_t graph_pair_exec = nullptr, graph_tail_exec = nullptr;
+  auto capture_graph = [&](int graph_steps, cudaGraphExec_t* executable) -> cudaError_t {
+    cudaGraph_t graph = nullptr;
+    cudaError_t err = cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
+    if (err != cudaSuccess) return err;
+    float *ge = dE, *geo = dEo, *gpe = dpE, *gpeo = dpEo;
+    float *gh = dH, *gho = dHo, *gph = dpH, *gpho = dpHo;
+    for (int s = 0; s < graph_steps; ++s) {
+      err = launch_e(stream, gh, gpe, ge, geo, gpeo, 0);
+      if (err != cudaSuccess) break;
+      std::swap(ge, geo); std::swap(gpe, gpeo);
+      err = launch_h(stream, ge, gph, gh, gho, gpho, 0);
+      if (err != cudaSuccess) break;
+      std::swap(gh, gho); std::swap(gph, gpho);
+    }
+    cudaError_t end_err = cudaStreamEndCapture(stream, &graph);
+    if (err != cudaSuccess) return err;
+    if (end_err != cudaSuccess) return end_err;
+    err = cudaGraphInstantiate(executable, graph, nullptr, nullptr, 0);
+    cudaGraphDestroy(graph);
+    return err;
+  };
+  if (cuda_graph) {
+    if (steps / 2 > 0) CUDA_OK(capture_graph(2, &graph_pair_exec));
+    if (steps % 2 != 0) CUDA_OK(capture_graph(1, &graph_tail_exec));
+    std::fprintf(stderr, "cuda_graph=enabled pair_launches=%d tail=%d\n", steps / 2, steps % 2);
+    for (int pair = 0; pair < steps / 2; ++pair) CUDA_OK(cudaGraphLaunch(graph_pair_exec, stream));
+    if (steps % 2 != 0) {
+      CUDA_OK(cudaGraphLaunch(graph_tail_exec, stream));
+      // The pair graph returns to the original buffers. The one-step tail
+      // leaves the newest state in the alternate buffers, so make the host
+      // pointers agree with the device state before copies and output.
+      std::swap(dE, dEo); std::swap(dpE, dpEo);
+      std::swap(dH, dHo); std::swap(dpH, dpHo);
+    }
+  } else for (int it = 0; it < steps; ++it) {
+    CUDA_OK(launch_e(stream, dH, dpE, dE, dEo, dpEo, it));
     std::swap(dE, dEo); std::swap(dpE, dpEo);
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads>>>(dE,dpH,db,da,dik,dH,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
-    else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float)>>>(dE,dpH,db,da,dik,dH,dim,dsh,dHo,dpHo,dsrc_h,src_z,plane,it,nx,ny,nz,c,eta0);
-    CUDA_OK(cudaGetLastError());
+    CUDA_OK(launch_h(stream, dE, dpH, dH, dHo, dpHo, it));
     std::swap(dH, dHo); std::swap(dpH, dpHo);
-    if (trace_enabled) trace_cell_kernel<<<1,1>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
+    if (trace_enabled) trace_cell_kernel<<<1,1,0,stream>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
     if (trace_enabled) CUDA_OK(cudaGetLastError());
     if (!write_checkpoint(it + 1)) {
       std::fprintf(stderr, "failed to write checkpoint for step %d\n", it + 1);
@@ -622,14 +674,14 @@ int main(int argc, char** argv) {
         // The field update remains fully parallel, while this precision-
         // preserving detector path uses the same deterministic reduction as
         // the default detector.
-        phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       } else if (record_detector) {
-        phasor_record_kernel<<<detector_blocks,256>>>(dE,drecord,monitor_z,nx,ny,nz,it);
-      } else phasor_kernel<<<1,1>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        phasor_record_kernel<<<detector_blocks,256,0,stream>>>(dE,drecord,monitor_z,nx,ny,nz,it);
+      } else phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       CUDA_OK(cudaGetLastError());
     }
   }
-  CUDA_OK(cudaEventRecord(ev1)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
+  CUDA_OK(cudaEventRecord(ev1, stream)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   if (have_detector) {
@@ -668,5 +720,7 @@ int main(int argc, char** argv) {
   }
   CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   std::ofstream o(positional[1],std::ios::binary); o.write((char*)&h,sizeof(h)); for (auto* x : {E.data(),H.data(),pE.data(),pH.data()}) { size_t count=(x==pE.data()||x==pH.data())?6*n:3*n; o.write((char*)x,count*nf); }
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
+  if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
