@@ -287,7 +287,13 @@ int main(int argc, char** argv) {
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
   std::ifstream f(positional[0], std::ios::binary); Header h{}; f.read((char*)&h, sizeof(h));
-  int nx=h.nx, ny=h.ny, nz=h.nz, n=nx*ny*nz; size_t nf=sizeof(float);
+  int nx=h.nx, ny=h.ny, nz=h.nz;
+  const long long cell_count = static_cast<long long>(nx) * ny * nz;
+  if (nx <= 0 || ny <= 0 || nz <= 0 || cell_count > static_cast<long long>(INT32_MAX)) {
+    std::fprintf(stderr, "invalid grid dimensions %d x %d x %d\n", nx, ny, nz);
+    return 1;
+  }
+  int n=static_cast<int>(cell_count); size_t nf=sizeof(float);
   std::vector<float> E(3*n), H(3*n), pE(6*n), pH(6*n), a(6*n), b(6*n), ik(6*n), ie(3*n), im(3*n), se(3*n), sh(3*n);
   for (auto* x : {E.data(),H.data(),pE.data(),pH.data(),a.data(),b.data(),ik.data(),ie.data(),im.data(),se.data(),sh.data()}) {
     size_t count = (x==pE.data() || x==pH.data() || x==a.data() || x==b.data() || x==ik.data()) ? 6*n : 3*n;
@@ -326,7 +332,10 @@ int main(int argc, char** argv) {
     sf.read((char*)&src_steps,sizeof(int)); sf.read((char*)&src_z,sizeof(int));
     src_e.resize((size_t)src_steps*3*plane); src_h.resize((size_t)src_steps*3*plane);
     sf.read((char*)src_e.data(),src_e.size()*nf); sf.read((char*)src_h.data(),src_h.size()*nf);
-    if (!sf || src_steps < steps) { std::fprintf(stderr, "short source file or fewer source steps than requested\n"); return 1; }
+    if (!sf || src_steps < steps || src_z < 0 || src_z >= nz) {
+      std::fprintf(stderr, "short source file, invalid source plane, or fewer source steps than requested\n");
+      return 1;
+    }
   }
   int monitor_z=-1; std::vector<float> phase; float *dphase=nullptr, *dphasor=nullptr; bool have_detector=false;
   if (positional.size() >= 5) {
@@ -334,7 +343,10 @@ int main(int argc, char** argv) {
     if (!df || dh.nx != nx || dh.ny != ny || dh.nz != nz) { std::fprintf(stderr, "invalid detector file\n"); return 1; }
     int det_steps=0; df.read((char*)&det_steps,sizeof(int)); df.read((char*)&monitor_z,sizeof(int));
     phase.resize((size_t)det_steps*2); df.read((char*)phase.data(),phase.size()*nf);
-    if (!df || det_steps < steps) { std::fprintf(stderr, "short detector file\n"); return 1; }
+    if (!df || det_steps < steps || monitor_z < 0 || monitor_z >= nz) {
+      std::fprintf(stderr, "short detector file, invalid monitor plane, or fewer detector steps than requested\n");
+      return 1;
+    }
     have_detector=true;
   }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr;
