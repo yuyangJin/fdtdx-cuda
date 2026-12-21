@@ -125,3 +125,7 @@ run_case sparse_9x8x11_4step 9 8 11 4 10 "" sparse
 # Detector paths share the same FDTD state update.  Keep this regression in the
 # main suite so serial, fast, and record reductions are checked together.
 "${ROOT}/tests/run_detector_precision.sh"
+
+# CUDA Graph is an optional scheduling path.  Keep its state comparison and
+# unsupported-side-path guard in the main GPU regression suite.
+"${ROOT}/tests/run_cuda_graph_precision.sh"
