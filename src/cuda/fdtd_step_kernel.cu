@@ -343,7 +343,10 @@ int main(int argc, char** argv) {
     if (!df || dh.nx != nx || dh.ny != ny || dh.nz != nz) { std::fprintf(stderr, "invalid detector file\n"); return 1; }
     int det_steps=0; df.read((char*)&det_steps,sizeof(int)); df.read((char*)&monitor_z,sizeof(int));
     phase.resize((size_t)det_steps*2); df.read((char*)phase.data(),phase.size()*nf);
-    if (!df || det_steps < steps || monitor_z < 0 || monitor_z >= nz) {
+    // The detector interpolation reads monitor_z + 1.  The original fdtdx
+    // detector is defined on an interior z plane, so reject the last plane
+    // instead of allowing an out-of-bounds read in every detector path.
+    if (!df || det_steps < steps || monitor_z < 0 || monitor_z + 1 >= nz) {
       std::fprintf(stderr, "short detector file, invalid monitor plane, or fewer detector steps than requested\n");
       return 1;
     }
