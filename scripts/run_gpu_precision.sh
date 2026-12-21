@@ -20,5 +20,8 @@ if [[ -z "${CUDA_ARCH:-}" ]]; then
 fi
 
 echo "gpu_precision_arch=${CUDA_ARCH}"
+echo "git_commit=$(git -C "${ROOT}" rev-parse HEAD)"
+echo "git_branch=$(git -C "${ROOT}" branch --show-current)"
+echo "nvcc_version=$(nvcc --version 2>/dev/null | tail -1 || true)"
 make -C "${ROOT}" CUDA_ARCH="${CUDA_ARCH}"
 "${ROOT}/tests/run_precision_suite.sh"
