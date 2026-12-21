@@ -39,7 +39,7 @@ def main() -> None:
     # C++-generated cases use a dedicated block because their initial state is
     # created outside the Python case generator.  The block names itself with
     # the same manifest identifier before running the CUDA binary.
-    executable.update(re.findall(r"^cpp_name=([A-Za-z0-9_]+)\s*$", suite, re.MULTILINE))
+    executable.update(re.findall(r"^cpp_case_name=([A-Za-z0-9_]+)\s*$", suite, re.MULTILINE))
     required_executable = set(tiers["kernel"]) | set(tiers["short_sequence"])
     missing = sorted(required_executable - executable)
     if missing:

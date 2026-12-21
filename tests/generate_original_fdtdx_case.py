@@ -47,6 +47,7 @@ def main() -> None:
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     ap.add_argument("--input", type=Path, help="read the initial state and coefficients from a C++-generated case")
+    ap.add_argument("--source", type=Path, help="read plane source samples from a C++-generated source file")
     args = ap.parse_args()
     binary_input = None
     if args.input is not None:
@@ -155,23 +156,53 @@ def main() -> None:
         loaded = [value.reshape(shape) for value, shape in zip(loaded, shapes)]
         E, H, psi_E, psi_H, a, b, invk, inv_eps, inv_mu, sigma_E, sigma_H = loaded
 
-    def step(fields):
+    source_e = source_h = None
+    source_z = -1
+    if args.source is not None:
+        source_binary = args.source.read_bytes()
+        if len(source_binary) < 20:
+            raise ValueError(f"source file is shorter than its header: {args.source}")
+        sx, sy, sz = struct.unpack_from("3i", source_binary, 0)
+        if (sx, sy, sz) != (nx, ny, nz):
+            raise ValueError(f"source shape {(sx, sy, sz)} does not match {(nx, ny, nz)}")
+        source_steps, source_z = struct.unpack_from("2i", source_binary, 12)
+        if source_steps < args.steps or source_z < 0 or source_z >= nz:
+            raise ValueError(f"invalid source metadata in {args.source}")
+        plane = nx * ny
+        source_count = source_steps * 3 * plane
+        offset = 20
+        source_bytes = source_count * 4
+        if offset + 2 * source_bytes != len(source_binary):
+            raise ValueError(f"source file has invalid payload size: {args.source}")
+        source_e = np.frombuffer(source_binary, dtype=np.float32,
+                                 count=source_count, offset=offset).copy().reshape(source_steps, 3, nx, ny)
+        source_h = np.frombuffer(source_binary, dtype=np.float32,
+                                 count=source_count, offset=offset + source_bytes).copy().reshape(source_steps, 3, nx, ny)
+
+    def step(fields, step_index):
         e, h, pe, ph = fields
         hp = jnp.asarray(wrap_pad(h))
         curl_h, pe1 = curl_H(config, hp, jnp.asarray(pe), jnp.asarray(alpha), jnp.asarray(kappa), jnp.asarray(sigma), True)
         factor_e = 1 - c * jnp.asarray(sigma_E) * np.float32(eta0) * jnp.asarray(inv_eps) / 2
         e1 = factor_e * jnp.asarray(e) + c * curl_h * jnp.asarray(inv_eps)
         e1 = e1 / (1 + c * jnp.asarray(sigma_E) * np.float32(eta0) * jnp.asarray(inv_eps) / 2)
+        if source_e is not None:
+            source_plane = jnp.zeros_like(e1).at[:, :, :, source_z].set(jnp.asarray(source_e[step_index]))
+            e1 = e1 + source_plane
         ep = jnp.asarray(wrap_pad(np.asarray(e1)))
         curl_e, ph1 = curl_E(config, ep, jnp.asarray(ph), jnp.asarray(alpha), jnp.asarray(kappa), jnp.asarray(sigma), True)
         factor_h = 1 - c * jnp.asarray(sigma_H) / np.float32(eta0) * jnp.asarray(inv_mu) / 2
         h1 = factor_h * jnp.asarray(h) - c * curl_e * jnp.asarray(inv_mu)
         h1 = h1 / (1 + c * jnp.asarray(sigma_H) / np.float32(eta0) * jnp.asarray(inv_mu) / 2)
+        if source_h is not None:
+            source_plane = jnp.zeros_like(h1).at[:, :, :, source_z].set(jnp.asarray(source_h[step_index]))
+            h1 = h1 + source_plane
         return tuple(np.asarray(v, dtype=np.float32) for v in (e1, h1, pe1, ph1))
 
     fields = (E, H, psi_E, psi_H)
-    for _ in range(args.steps):
-        fields = step(fields)
+    for step_index in range(args.steps):
+        # Preserve the original fdtdx curl operations inside step().
+        fields = step(fields, step_index)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.expected.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("wb") as f:

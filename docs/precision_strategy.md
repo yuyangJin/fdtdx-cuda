@@ -48,6 +48,10 @@ fdtdx reference 比较，从而报告首次出现差异的时间步。
 `curl_E` 和 `curl_H`，并通过 `tests/check_reference_binary_input.sh` 检查
 二进制布局没有被 Python reference 工具重新解释或改写。
 
+同一个 reference 工具通过 `--source SOURCE` 读取 C++ 生成的 plane source，
+在原始 fdtdx 的 E/H 更新后执行 source 注入。对应的二进制路径由
+`tests/check_reference_source_binary.sh` 检查，并加入 GPU 精度套件。
+
 建议至少包含以下测例：
 
 1. 全零场加随机 CPML 系数
