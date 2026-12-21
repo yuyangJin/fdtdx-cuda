@@ -31,19 +31,28 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | checkerboard_10x9x8_s3 | 10×9×8 | 3 | 有损 | bitwise 一致 |
 | sparse_12x10x9_s6 | 12×10×9 | 6 | 有损 | bitwise 一致 |
 | checkerboard_lossless_9x8x7_s4 | 9×8×7 | 4 | 无损 | bitwise 一致 |
-| ramp_11x10x9_s3 | 11×10×9 | 3 | 有损 | 待 GPU 重跑 |
-| sinusoid_12x9x10_s4 | 12×9×10 | 4 | 有损 | 待 GPU 重跑 |
-| constant_8x7x9_s3 | 8×7×9 | 3 | 有损 | 待 GPU 重跑 |
-| degenerate_z_8x7x1_s3 | 8×7×1 | 3 | 有损 | 待 GPU 重跑 |
+| ramp_11x10x9_s3 | 11×10×9 | 3 | 有损 | bitwise 一致 |
+| sinusoid_12x9x10_s4 | 12×9×10 | 4 | 有损 | bitwise 一致 |
+| constant_8x7x9_s3 | 8×7×9 | 3 | 有损 | bitwise 一致 |
+| degenerate_z_8x7x1_s3 | 8×7×1 | 3 | 有损 | bitwise 一致 |
+| cpp_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ 生成 CPML | bitwise 一致 |
+| cpp_source_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ CPML + plane source | bitwise 一致 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。
 
-截至 2026-12-21，结构化快速脚本共执行 20 组输入，新增棋盘场、稀疏多点场
-和无损棋盘场各 1 组，全部通过。逐步前缀脚本覆盖 6 个输入族、32 个时间
-前缀，全部通过。每个前缀都重新由未修改 fdtdx 生成 reference，因此这些结果
-可以定位到已覆盖输入族的时间步边界。它们仍属于局部和短序列证据，不能单独
-证明所有物理配置的端到端等价性。
+`tests/compare_state.py` 在发现任意数组不一致时返回非零退出码，因此套件的
+成功状态不会只依赖日志文本。
+
+2026-12-21 在 NVIDIA A100-PCIE-40GB 上运行精度套件。17 个 kernel cases、
+8 个 short-sequence cases 和 2 个端到端 cases 全部通过。每个 case 的 E、H、
+`psi_E`、`psi_H` 都是 `array_equal=True`，最大绝对误差和最大相对误差均为 0。
+新增 C++ CPML 和 C++ plane source case 也包含在这次运行中。逐步前缀脚本仍需
+单独运行，不能把本次完整套件结果外推到所有物理配置。
+
+随后在同一 A100 上执行 `tests/run_stepwise_precision.sh`，6 个输入族、32 个
+时间前缀全部通过。该运行使用 `--checkpoint-prefix` 导出的每步完整状态，且
+比较器在任意数组不一致时返回非零退出码。
 
 ## 重现
 
@@ -52,7 +61,7 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 ```bash
 source scripts/load_env.sh
 make CUDA_ARCH=sm_80
-srun -p octave --gres=gpu:1 bash -lc \
+srun -p octave --gres=gpu:a100:1 bash -lc \
   'source scripts/load_env.sh && bash tests/run_precision_suite.sh'
 ```
 
@@ -67,9 +76,8 @@ compute capability，自动选择对应的 `sm_XX` 目标后重新编译并执�
 scripts/run_gpu_precision.sh
 ```
 
-新增测例已加入可执行套件，但截至本文更新时间尚未在 GPU 节点重新运行。若在
-V100 上运行，应使用 `sm_70`。若在 A100 上运行，应使用 `sm_80`，避免使用不匹配
-的 GPU 二进制。
+本次实测使用 A100 和 `sm_80`。V100 运行时应使用 `sm_70`，避免使用不匹配的
+GPU 二进制。
 
 ## 当前精度边界
 
