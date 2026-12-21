@@ -15,7 +15,9 @@ static_assert(sizeof(Header) == 12, "state header must be three int32 values");
 static void usage(const char* program) {
   std::cerr << "usage: " << program
             << " output.bin nx ny nz [--pattern random|zero|constant|impulse]"
-            << " [--seed integer] [--lossless]\n";
+            << " [--seed integer] [--lossless]"
+            << " [--source source.bin --source-steps N --source-z K]"
+            << " [--detector detector.bin --detector-steps N --monitor-z K]\n";
 }
 
 int main(int argc, char** argv) {
@@ -31,6 +33,8 @@ int main(int argc, char** argv) {
   std::string pattern = "random";
   std::uint32_t seed = 20261221u;
   bool lossless = false;
+  std::string source_output, detector_output;
+  int source_steps = 0, source_z = -1, detector_steps = 0, monitor_z = -1;
   for (int i = 5; i < argc; ++i) {
     if (std::strcmp(argv[i], "--lossless") == 0) {
       lossless = true;
@@ -39,12 +43,33 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
       try { seed = static_cast<std::uint32_t>(std::stoul(argv[++i])); }
       catch (...) { std::cerr << "invalid seed\n"; return 1; }
+    } else if (std::strcmp(argv[i], "--source") == 0 && i + 1 < argc) {
+      source_output = argv[++i];
+    } else if (std::strcmp(argv[i], "--source-steps") == 0 && i + 1 < argc) {
+      source_steps = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--source-z") == 0 && i + 1 < argc) {
+      source_z = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--detector") == 0 && i + 1 < argc) {
+      detector_output = argv[++i];
+    } else if (std::strcmp(argv[i], "--detector-steps") == 0 && i + 1 < argc) {
+      detector_steps = std::atoi(argv[++i]);
+    } else if (std::strcmp(argv[i], "--monitor-z") == 0 && i + 1 < argc) {
+      monitor_z = std::atoi(argv[++i]);
     } else {
       usage(argv[0]); return 1;
     }
   }
   if (pattern != "random" && pattern != "zero" && pattern != "constant" && pattern != "impulse") {
     std::cerr << "unsupported pattern: " << pattern << "\n";
+    return 1;
+  }
+  if (!source_output.empty() && (source_steps <= 0 || source_z < 0 || source_z >= nz)) {
+    std::cerr << "source requires positive steps and an in-range z plane\n";
+    return 1;
+  }
+  if (!detector_output.empty() &&
+      (detector_steps <= 0 || monitor_z < 0 || monitor_z + 1 >= nz)) {
+    std::cerr << "detector requires positive steps and an interior z plane\n";
     return 1;
   }
 
@@ -119,7 +144,46 @@ int main(int argc, char** argv) {
   write(E); write(H); write(psi_E); write(psi_H); write(a); write(b); write(inv_kappa);
   write(inv_eps); write(inv_mu); write(sigma_E); write(sigma_H);
   if (!file) { std::cerr << "failed while writing output\n"; return 1; }
+
+  const std::size_t plane = static_cast<std::size_t>(nx) * ny;
+  if (!source_output.empty()) {
+    std::vector<float> source_e(static_cast<std::size_t>(source_steps) * 3 * plane, 0.0f);
+    std::vector<float> source_h(source_e.size(), 0.0f);
+    const std::size_t center = static_cast<std::size_t>(nx / 2) * ny + ny / 2;
+    source_e[center] = 1.0f;
+    std::ofstream source(source_output, std::ios::binary);
+    if (!source) { std::cerr << "cannot open source output: " << source_output << '\n'; return 1; }
+    source.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    source.write(reinterpret_cast<const char*>(&source_steps), sizeof(source_steps));
+    source.write(reinterpret_cast<const char*>(&source_z), sizeof(source_z));
+    source.write(reinterpret_cast<const char*>(source_e.data()),
+                 static_cast<std::streamsize>(source_e.size() * sizeof(float)));
+    source.write(reinterpret_cast<const char*>(source_h.data()),
+                 static_cast<std::streamsize>(source_h.size() * sizeof(float)));
+    if (!source) { std::cerr << "failed while writing source output\n"; return 1; }
+  }
+  if (!detector_output.empty()) {
+    constexpr float pi = 3.14159265358979323846f;
+    std::vector<float> phase(static_cast<std::size_t>(detector_steps) * 2);
+    for (int step = 0; step < detector_steps; ++step) {
+      const float angle = 2.0f * pi * static_cast<float>(step) /
+                          static_cast<float>(std::max(detector_steps, 1));
+      phase[2 * step] = std::cos(angle);
+      phase[2 * step + 1] = std::sin(angle);
+    }
+    std::ofstream detector(detector_output, std::ios::binary);
+    if (!detector) { std::cerr << "cannot open detector output: " << detector_output << '\n'; return 1; }
+    detector.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    detector.write(reinterpret_cast<const char*>(&detector_steps), sizeof(detector_steps));
+    detector.write(reinterpret_cast<const char*>(&monitor_z), sizeof(monitor_z));
+    detector.write(reinterpret_cast<const char*>(phase.data()),
+                   static_cast<std::streamsize>(phase.size() * sizeof(float)));
+    if (!detector) { std::cerr << "failed while writing detector output\n"; return 1; }
+  }
   std::cout << "generated=" << output << " shape=" << nx << 'x' << ny << 'x' << nz
-            << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false") << '\n';
+            << " pattern=" << pattern << " lossless=" << (lossless ? "true" : "false");
+  if (!source_output.empty()) std::cout << " source=" << source_output;
+  if (!detector_output.empty()) std::cout << " detector=" << detector_output;
+  std::cout << '\n';
   return 0;
 }

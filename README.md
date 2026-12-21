@@ -50,6 +50,16 @@ build/fdtd_case_generator /tmp/case.bin 17 13 23 --pattern impulse --seed 7
 build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 4
 ```
 
+它也可以生成 plane source 和 detector 配置文件。detector 平面需要留出
+`monitor_z + 1` 的插值邻居。
+
+```bash
+build/fdtd_case_generator /tmp/case.bin 17 13 23 \
+  --source /tmp/source.bin --source-steps 8 --source-z 11 \
+  --detector /tmp/detector.bin --detector-steps 8 --monitor-z 12
+build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 8 /tmp/source.bin /tmp/detector.bin
+```
+
 这个生成器只负责测试输入。最终 CUDA runtime 不调用它，也不依赖 Python
 或 JAX。
 
