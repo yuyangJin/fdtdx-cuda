@@ -53,6 +53,8 @@ def main() -> None:
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     ap.add_argument("--input", type=Path, help="read the initial state and coefficients from a C++-generated case")
+    ap.add_argument("--profile", type=Path,
+                    help="read original fdtdx alpha/kappa/sigma arrays from an NPZ profile")
     ap.add_argument("--source", type=Path, help="read plane source samples from a C++-generated source file")
     args = ap.parse_args()
     binary_input = None
@@ -161,21 +163,36 @@ def main() -> None:
                   (3, nx, ny, nz), (3, nx, ny, nz))
         loaded = [value.reshape(shape) for value, shape in zip(loaded, shapes)]
         E, H, psi_E, psi_H, a, b, invk, inv_eps, inv_mu, sigma_E, sigma_H = loaded
-        # The runtime format stores the CPML recurrence arrays rather than
-        # alpha/kappa/sigma. Reconstruct an equivalent profile before calling
-        # the unmodified fdtdx curl implementation. For
-        # L=-log(b)/(dt/eps0), r=a/(b-1), and kappa=1/invk,
-        # sigma=r*L*kappa**2 and alpha=L-sigma/kappa.
-        dt_over_eps0 = np.float32(config.time_step_duration / eps0)
-        kappa = (1.0 / invk).astype(np.float32)
-        delta = (b - np.float32(1.0)).astype(np.float32)
-        active = delta != 0.0
-        decay = np.zeros_like(b, dtype=np.float32)
-        decay[active] = (-np.log1p(delta[active]) / dt_over_eps0).astype(np.float32)
-        ratio = np.zeros_like(a, dtype=np.float32)
-        ratio[active] = (a[active] / delta[active]).astype(np.float32)
-        sigma = (ratio * decay * kappa * kappa).astype(np.float32)
-        alpha = (decay - sigma / kappa).astype(np.float32)
+        if args.profile is not None:
+            profile = np.load(args.profile)
+            required = {"alpha", "kappa", "sigma"}
+            if set(profile.files) != required:
+                raise ValueError(
+                    f"profile must contain exactly alpha, kappa, sigma, got {profile.files}")
+            alpha = np.asarray(profile["alpha"], dtype=np.float32)
+            kappa = np.asarray(profile["kappa"], dtype=np.float32)
+            sigma = np.asarray(profile["sigma"], dtype=np.float32)
+            expected_shapes = ((6, nx, ny, nz),) * 3
+            if (alpha.shape, kappa.shape, sigma.shape) != expected_shapes:
+                raise ValueError(
+                    f"profile shapes {(alpha.shape, kappa.shape, sigma.shape)} "
+                    f"do not match {expected_shapes}")
+        else:
+            # The runtime format stores the CPML recurrence arrays rather than
+            # alpha/kappa/sigma. Reconstruct an equivalent profile before
+            # calling the unmodified fdtdx curl implementation. For
+            # L=-log(b)/(dt/eps0), r=a/(b-1), kappa=1/invk,
+            # sigma=r*L*kappa**2 and alpha=L-sigma/kappa.
+            dt_over_eps0 = np.float32(config.time_step_duration / eps0)
+            kappa = (1.0 / invk).astype(np.float32)
+            delta = (b - np.float32(1.0)).astype(np.float32)
+            active = delta != 0.0
+            decay = np.zeros_like(b, dtype=np.float32)
+            decay[active] = (-np.log1p(delta[active]) / dt_over_eps0).astype(np.float32)
+            ratio = np.zeros_like(a, dtype=np.float32)
+            ratio[active] = (a[active] / delta[active]).astype(np.float32)
+            sigma = (ratio * decay * kappa * kappa).astype(np.float32)
+            alpha = (decay - sigma / kappa).astype(np.float32)
 
     source_e = source_h = None
     source_z = -1
