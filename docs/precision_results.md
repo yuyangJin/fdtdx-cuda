@@ -73,11 +73,24 @@ plane source case 也包含在这次运行中。manifest 中的 2 个端到端�
 逐元素一致。完整 M 的差异只在长时间传播后出现，短 source checkpoint 不能
 替代 16,784 步端到端验证。
 
-在 A100 上使用未修改 fdtdx 的 JAX CUDA backend 对真实 M source 做前缀诊断。
-在已检查的 1、2、4、8、16、32、64、128 步前缀中，1–64 步逐元素一致，
-128 步出现第一组已观测到的差异。此时 E/H 的最大绝对误差分别为
-`7.0529661e-38` 和 `4.7019774e-38`，差异集中在 z=503–541 的极小波场尾部。
-这个 z 区域属于输入中的 z 向 CPML 过渡区。
+在 A100 上新增 `tests/generate_fdtdx_original_scan.py`，它在导入
+`bench_fdtdx_optimized.py` 后恢复 `fdtdx.core.physics.curl.curl_E` 和
+`curl_H`，再执行原始 fdtdx 的 `jax.lax.scan`。这样可以把 JAX scan 执行图
+和 Python eager reference 分开测量。128 步真实 M 前缀的 scan 结果与 CUDA
+相比为：
+
+| 状态 | array_equal | max_abs | nonzero |
+|---|---|---:|---:|
+| E | false | `1.9064611e-15` | 1,192,226 |
+| H | false | `3.5527137e-15` | 1,217,119 |
+| psi_E | false | `1.0360272e-19` | 281,600 |
+| psi_H | false | `1.2975486e-19` | 268,800 |
+
+同一 case 通过 eager reference 时在已验证的 1 到 1024 步保持逐元素一致。
+两种 reference 都调用未修改 fdtdx，区别来自 JAX 的编译执行图。单点 trace
+显示，scan 路径在 `(17,25,355)` 第 90 步首先出现差异，首个差异约为
+`4.2e-45`，处于 float32 非规格化数范围。`--ftz=true` 的 A/B 没有改善结果，
+正式构建继续使用 `--fmad=false`。
 
 这里还存在一个 reference 输入格式限制。二进制 case 保存的是 `a/b/invk`，
 reference 工具为了调用未修改的 fdtdx `curl_E` 和 `curl_H`，会先反推出
