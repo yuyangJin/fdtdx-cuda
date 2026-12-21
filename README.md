@@ -30,6 +30,13 @@ source /home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/scripts/load_env.sh
 make CUDA_ARCH=sm_80
 ```
 
+也可以使用不依赖 Python/JAX 的 CMake 构建入口：
+
+```bash
+cmake -S . -B build-cmake -DCMAKE_CUDA_ARCHITECTURES=80
+cmake --build build-cmake -j
+```
+
 ## 分支和提交
 
 请先阅读 `AGENTS.md`。每个移植或优化使用独立的 `feat#<issue>-<name>`
