@@ -20,9 +20,21 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | seed_41_15x10x21_s5 | 15×10×21 | 5 | 有损 | bitwise 一致 |
 | seed_777_9x14x17_s2 | 9×14×17 | 2 | 无损 | bitwise 一致 |
 | long_13x11x17_s100 | 13×11×17 | 100 | 有损 | bitwise 一致 |
+| zero_8x7x9_s3 | 8×7×9 | 3 | 有损 | bitwise 一致 |
+| impulse_9x8x11_s4 | 9×8×11 | 4 | 有损 | bitwise 一致 |
+| extreme_7x10x13_s2 | 7×10×13 | 2 | 有损 | bitwise 一致 |
+| impulse_lossless_12x9x14_s8 | 12×9×14 | 8 | 无损 | bitwise 一致 |
+| zero_lossy_10x12x8_s5 | 10×12×8 | 5 | 有损 | bitwise 一致 |
+| degenerate_x1_1x7x9_s3 | 1×7×9 | 3 | 有损 | bitwise 一致 |
+| degenerate_y1_8x1x9_s3 | 8×1×9 | 3 | 有损 | bitwise 一致 |
+| thin_z_7x9x2_s4 | 7×9×2 | 4 | 有损 | bitwise 一致 |
 
 每个通过测例的四类数组均满足 `array_equal=True`、最大绝对误差为 0、
 最大相对误差为 0、差异元素数量为 0。
+
+截至 2026-12-21，完整脚本共执行 17 组输入，其中原有随机和长序列 9 组，
+新增结构化与退化网格 8 组。所有 17 组均通过。清单中的 16 个 kernel/短序列
+输入名称包含其中 8 组结构化测例，另外 2 个端到端名称由项目级测试保留。
 
 ## 重现
 
@@ -31,7 +43,8 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 ```bash
 source scripts/load_env.sh
 make CUDA_ARCH=sm_80
-tests/run_precision_suite.sh
+srun -p octave --gres=gpu:1 bash -lc \
+  'source scripts/load_env.sh && bash tests/run_precision_suite.sh'
 ```
 
 脚本会重新用原始 fdtdx 生成 reference，然后运行 CUDA binary 并打印每类
