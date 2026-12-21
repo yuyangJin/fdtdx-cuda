@@ -1,8 +1,12 @@
 # fdtdx-cuda
 
-这是 fdtdx 完全 C++/CUDA 移植的开发仓库。当前第一阶段纳入已经在
-NVIDIA A100 上验证过的各向同性 Yee/CPML 状态推进核心，后续会逐项接入
+这是 fdtdx 完全 C++/CUDA 移植的开发仓库。最终运行时和构建产物必须是纯
+C++/CUDA，不依赖 JAX 或 Python。当前第一阶段纳入各向同性 Yee/CPML 状态推进核心，后续会逐项接入
 fdtdx 的材料、source、detector 和完整接口。
+
+测试目录中的 Python/JAX 代码只负责从**未修改的原始 fdtdx**生成精度
+reference。它属于验证工具，不属于最终移植实现，也不会被 CUDA binary
+运行时调用。
 
 ## 当前基线
 
@@ -34,7 +38,8 @@ make CUDA_ARCH=sm_80
 ## 当前已知限制
 
 - 这是第一阶段核心移植，尚未提供完整 fdtdx Python 对象接口。
-- CUDA 与 JAX 长时间传播的浮点运算顺序还没有达到跨后端 bitwise 一致。
+- CUDA 与原始 fdtdx 长时间传播的浮点运算顺序还没有达到所有配置下的
+  bitwise 一致。
 - 任何性能数字必须明确区分 kernel 时间和完整端到端时间。
 
 ## 精度验证
