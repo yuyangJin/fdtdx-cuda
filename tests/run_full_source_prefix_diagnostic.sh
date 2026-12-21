@@ -10,7 +10,7 @@ SOURCE="${BASE}/fdtd_M_full_source.bin"
 DATA="${ROOT}/tests/data/full_source_prefix"
 mkdir -p "${DATA}"
 
-for steps in 1 2 4 8 16 32; do
+for steps in 1 2 4 8 16 32 64 128 256 512 1024; do
   FDTD_REFERENCE_PLATFORM=cuda "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
     --input "${CASE}" --source "${SOURCE}" --steps "${steps}" \
     --output "${DATA}/prefix_${steps}_roundtrip.bin" \
