@@ -92,3 +92,7 @@ build/dual_domain_precision: tests/dual_domain_precision.cu src/cuda/domain_deco
 build/dual_domain_plane_major_precision: tests/dual_domain_plane_major_precision.cu src/cuda/domain_decomp.cuh src/cuda/fdtd_kernels.cuh build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -Isrc/cuda -Iinclude $< -o $@
+
+build/dual_domain_case_benchmark: tests/dual_domain_case_benchmark.cu src/cuda/domain_decomp.cuh src/cuda/fdtd_kernels.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+	@mkdir -p build
+	$(NVCC) $(NVCCFLAGS) -std=c++17 -Isrc/cuda -Iinclude $< build/fdtd_case_io.o -o $@
