@@ -1,0 +1,122 @@
+"""Export all M fields and monitor values using the upstream run_fdtd API."""
+import math
+import os
+from pathlib import Path
+import struct
+import base64
+import hashlib
+from importlib.metadata import distribution
+import sys
+import time
+
+root = Path(__file__).resolve().parents[1]
+holo = Path(os.getenv("HOLO_ROOT", root.parent / "HOLO"))
+dist = distribution("fdtdx")
+rev = dist.version
+if rev != "0.6.2":
+    raise RuntimeError("HOLO baseline requires fdtdx 0.6.2")
+for entry in dist.files:
+    if entry.suffix == ".py" and entry.parts[0] == "fdtdx":
+        digest = hashlib.sha256(entry.locate().read_bytes()).digest()
+        if base64.urlsafe_b64encode(digest).decode().rstrip("=") != entry.hash.value:
+            raise RuntimeError(f"Modified fdtdx file: {entry}")
+sys.path.insert(0, str(holo / "solver_baseline"))
+os.environ["JAX_PLATFORMS"] = "cuda"
+os.environ["JAX_ENABLE_X64"] = "false"
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
+import fdtdx
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from common import LAY, S, pillar_fraction
+
+EPS0, C0 = 8.8541878128e-12, 299_792_458.0
+
+
+def build(dx_nm: float, cells: int, pol: str):
+    wl, P, H = S["wavelength_nm"], S["period_nm"], S["pillar_height_nm"]
+    n, k, nsub = S["n_pillar"], S["k_pillar"], S["n_substrate"]
+    n1 = int(round(P / dx_nm)); dx = P / n1 * 1e-9; nx = n1 * cells
+    hc = max(1, int(round(H * 1e-9 / dx)))
+    g = lambda nm: int(round(nm * 1e-9 / dx))
+    pml, air, sub = g(LAY["pml"]), g(LAY["air_above_pillar"]), g(LAY["substrate_below_pillar"])
+    nz = 2 * pml + air + sub + hc
+    z0 = pml + sub; z1 = z0 + hc
+    z_src = z1 + int(round(LAY["source_above_pillar_frac_of_air"] * air))
+    z_mon = z0 - int(round(LAY["monitor_below_interface_frac_of_substrate"] * sub))
+    eps_r = n * n - k * k
+    sigma = 2 * math.pi * C0 / (wl * 1e-9) * EPS0 * (2 * n * k)
+    config = fdtdx.SimulationConfig(resolution=dx, time=LAY["sim_time_fs"] * 1e-15, dtype=jnp.float32,
+                                    courant_factor=LAY["courant_factor"])
+    objs, cons = [], []
+    vol = fdtdx.SimulationVolume(partial_grid_shape=(nx, nx, nz), material=fdtdx.Material(permittivity=1.0))
+    objs.append(vol)
+    bcfg = fdtdx.BoundaryConfig.from_uniform_bound(thickness=pml, boundary_type="pml", override_types={
+        "min_x": "periodic", "max_x": "periodic", "min_y": "periodic", "max_y": "periodic"})
+    bounds, bc = fdtdx.boundary_objects_from_config(bcfg, vol); objs.extend(bounds.values()); cons.extend(bc)
+
+    def slab(obj, zstart):
+        objs.append(obj)
+        cons.extend([obj.same_size(vol, axes=(0, 1)), obj.place_at_center(vol, axes=(0, 1)),
+                     obj.set_grid_coordinates(axes=(2,), sides=("-",), coordinates=(zstart,))])
+
+    slab(fdtdx.UniformMaterialObject(name="substrate", partial_grid_shape=(None, None, sub),
+                                     material=fdtdx.Material(permittivity=nsub ** 2)), pml)
+    # placeholder layer so the pillar material exists in the material table; the pattern is written below
+    slab(fdtdx.UniformMaterialObject(name="pillar_layer", partial_grid_shape=(None, None, hc),
+                                     material=fdtdx.Material(permittivity=eps_r, electric_conductivity=sigma)), z0)
+    wave = fdtdx.WaveCharacter(wavelength=wl * 1e-9)
+    pulse = fdtdx.GaussianPulseProfile(center_wave=wave, spectral_width=fdtdx.WaveCharacter(
+        frequency=LAY["pulse_rel_bandwidth"] * wave.get_frequency()))
+    slab(fdtdx.UniformPlaneSource(name="src", partial_grid_shape=(None, None, 1), wave_character=wave,
+                                  temporal_profile=pulse, direction="-",
+                                  fixed_E_polarization_vector=(1, 0, 0) if pol == "x" else (0, 1, 0)), z_src)
+    slab(fdtdx.PhasorDetector(name="ph", partial_grid_shape=(None, None, 1), wave_characters=(wave,),
+                              components=("Ex", "Ey"), reduce_volume=True, exact_interpolation=True,
+                              scaling_mode="pulse", plot=False), z_mon)
+    key = jax.random.PRNGKey(0)
+    placed, arrays, params, config, _ = fdtdx.place_objects(object_list=objs, config=config, constraints=cons, key=key)
+    arrays, run_objs, _ = fdtdx.apply_params(arrays, placed, params, key)
+    arrays = fdtdx.extend_material_to_pml(objects=run_objs, arrays=arrays)
+    inv_p = jnp.asarray(1.0 / eps_r, config.dtype); inv_a = jnp.asarray(1.0, config.dtype)
+    sig = jnp.asarray(sigma * dx, config.dtype)
+
+    def simulate(arr, mxy):
+        m = mxy[None, :, :, None]
+        inv = jnp.broadcast_to(inv_a + m * (inv_p - inv_a), (arr.inv_permittivities.shape[0], nx, nx, hc))
+        arr = arr.at["inv_permittivities"].set(arr.inv_permittivities.at[:, :, :, z0:z1].set(inv))
+        if arr.electric_conductivity is not None:                     # only allocated when k > 0
+            cond = jnp.broadcast_to(m * sig, (arr.electric_conductivity.shape[0], nx, nx, hc))
+            arr = arr.at["electric_conductivity"].set(arr.electric_conductivity.at[:, :, :, z0:z1].set(cond))
+        _, out = fdtdx.run_fdtd(arrays=arr, objects=run_objs, config=config, key=key, show_progress=False)
+        f = out.fields
+        return f.E, f.H, f.psi_E, f.psi_H, out.detector_states["ph"]["phasor"][0, 0]
+
+    return simulate, arrays, jnp.asarray(pillar_fraction(n1, 8, cells), dtype=config.dtype), config
+
+
+if __name__ == "__main__":
+    assert Path(fdtdx.__file__).resolve() == dist.locate_file("fdtdx/__init__.py").resolve()
+    print(rev, fdtdx.__file__, jax.__version__, jax.devices())
+    simulate, arrays, mask, config = build(5, 1, "x")
+    assert config.time_steps_total == 16784
+    jax.block_until_ready((arrays, mask))
+    start = time.perf_counter()
+    fn = jax.jit(simulate).lower(arrays, mask).compile()
+    print("compile_s", time.perf_counter() - start)
+    start = time.perf_counter()
+    result = jax.block_until_ready(fn(arrays, mask))
+    print("run_s", time.perf_counter() - start, "phasor", result[-1])
+    dest = root / "tests/data/upstream_m.bin"
+    dest.parent.mkdir(exist_ok=True)
+    with dest.open("wb") as stream:
+        stream.write(struct.pack("3i", 80, 80, 600))
+        for x, count in zip(result, (3, 3, 6, 6, 2), strict=True):
+            a = np.asarray(x)
+            if x is result[-1]:
+                assert a.size == count and a.dtype == np.complex64
+            else:
+                assert a.shape == (count, 80, 80, 600) and a.dtype == np.float32
+            a.tofile(stream)
