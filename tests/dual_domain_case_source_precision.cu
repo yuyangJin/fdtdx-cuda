@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct Part {
   float *a = nullptr, *b = nullptr, *src_e = nullptr, *src_h = nullptr;
   float *e_pack = nullptr, *h_pack = nullptr;
   unsigned char* material = nullptr;
+  cudaStream_t stream = nullptr;
+  cudaEvent_t ready = nullptr, pack_ready = nullptr;
 };
 
 std::vector<float> local_field(const std::vector<float>& full, int plane, int nz,
@@ -103,6 +106,9 @@ void allocate_part(Part& part, int device, int offset, int owned,
   const auto b = local_profile(state.b, plane, nz, offset, owned);
   const auto ids = local_material(material, plane, nz, offset, owned);
   check(cudaSetDevice(device), "set part device");
+  check(cudaStreamCreateWithFlags(&part.stream, cudaStreamNonBlocking), "create part stream");
+  check(cudaEventCreateWithFlags(&part.ready, cudaEventDisableTiming), "create part event");
+  check(cudaEventCreateWithFlags(&part.pack_ready, cudaEventDisableTiming), "create pack event");
   float table[256] = {};
   for (size_t i = 0; i < material_values.size(); ++i) table[i] = material_values[i];
   check(cudaMemcpyToSymbol(c_inv_eps_values, table, sizeof(table)), "copy part eps table");
@@ -129,21 +135,35 @@ void allocate_part(Part& part, int device, int offset, int owned,
 }
 
 void launch(Part& p, bool electric, int source_z, int source_step, int nx, int ny, int nz,
-            bool compact_blocks) {
+            bool compact_blocks, bool async_mode) {
   check(cudaSetDevice(p.device), "set launch device");
   const dim3 grid = compact_blocks
       ? dim3((p.owned + 127) / 128, p.plane, 1)
       : dim3((p.plane * nz + 127) / 128, 1, 1);
+  cudaStream_t stream = async_mode ? p.stream : nullptr;
   if (electric)
-    domain_decomp::update_global_q_sparse_z_profile<true><<<grid,128>>>(
+    domain_decomp::update_global_q_sparse_z_profile<true><<<grid,128,0,stream>>>(
         p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,
         source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,compact_blocks);
   else
-    domain_decomp::update_global_q_sparse_z_profile<false><<<grid,128>>>(
+    domain_decomp::update_global_q_sparse_z_profile<false><<<grid,128,0,stream>>>(
         p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,
         source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,compact_blocks);
   check(cudaGetLastError(), "launch domain source kernel");
-  check(cudaDeviceSynchronize(), "sync domain source kernel");
+  if (async_mode) check(cudaEventRecord(p.ready, p.stream), "record domain source event");
+  else check(cudaDeviceSynchronize(), "sync domain source kernel");
+}
+
+void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
+                 int nx, int ny, int nz, bool compact_blocks, bool async_mode) {
+  if (!async_mode) {
+    launch(a,electric,source_z,source_step,nx,ny,nz,compact_blocks,false);
+    launch(b,electric,source_z,source_step,nx,ny,nz,compact_blocks,false);
+    return;
+  }
+  std::thread ta([&] { launch(a,electric,source_z,source_step,nx,ny,nz,compact_blocks,true); });
+  std::thread tb([&] { launch(b,electric,source_z,source_step,nx,ny,nz,compact_blocks,true); });
+  ta.join(); tb.join();
 }
 
 void exchange_component_plane(Part& from, Part& to, float* from_field, float* to_field,
@@ -166,6 +186,33 @@ void exchange_component_plane(Part& from, Part& to, float* from_field, float* to
   check(cudaDeviceSynchronize(), "sync unpack component halo");
 }
 
+void exchange_component_plane_async(Part& from, Part& to, float* from_field, float* to_field,
+                                    int from_k, int to_k) {
+  float* from_pack = from_field == from.e ? from.e_pack : from.h_pack;
+  float* to_pack = to_field == to.e ? to.e_pack : to.h_pack;
+  const int blocks = (3 * from.plane + 127) / 128;
+  check(cudaSetDevice(from.device), "set async pack device");
+  domain_decomp::pack_z_plane<<<blocks,128,0,from.stream>>>(from_field, from_pack,
+                                                             from.plane, from.local_nz, from_k);
+  check(cudaGetLastError(), "launch async pack");
+  check(cudaEventRecord(from.pack_ready, from.stream), "record async pack event");
+  check(cudaSetDevice(to.device), "set async unpack device");
+  check(cudaStreamWaitEvent(to.stream, from.pack_ready, 0), "wait async pack event");
+  check(cudaMemcpyPeerAsync(to_pack, to.device, from_pack, from.device,
+                            static_cast<size_t>(3 * from.plane) * sizeof(float), to.stream),
+        "copy async component halo");
+  domain_decomp::unpack_z_plane<<<blocks,128,0,to.stream>>>(to_pack, to_field,
+                                                             to.plane, to.local_nz, to_k);
+  check(cudaGetLastError(), "launch async unpack");
+}
+
+void synchronize_parts(Part& a, Part& b) {
+  check(cudaSetDevice(a.device), "sync part a");
+  check(cudaStreamSynchronize(a.stream), "sync stream a");
+  check(cudaSetDevice(b.device), "sync part b");
+  check(cudaStreamSynchronize(b.stream), "sync stream b");
+}
+
 void gather(const Part& p, const float* field, int nz, std::vector<float>& out) {
   check(cudaSetDevice(p.device), "set gather device");
   std::vector<float> local(3 * p.plane * p.local_nz);
@@ -183,6 +230,7 @@ void destroy(Part& p) {
   cudaFree(p.e); cudaFree(p.h); cudaFree(p.pe); cudaFree(p.ph);
   cudaFree(p.a); cudaFree(p.b); cudaFree(p.material); cudaFree(p.src_e); cudaFree(p.src_h);
   cudaFree(p.e_pack); cudaFree(p.h_pack);
+  cudaEventDestroy(p.ready); cudaEventDestroy(p.pack_ready); cudaStreamDestroy(p.stream);
 }
 }  // namespace
 
@@ -191,6 +239,7 @@ int main(int argc, char** argv) {
   const std::string source_path = argc > 2 ? argv[2] : "/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_source.bin";
   const int steps = argc > 3 ? std::atoi(argv[3]) : 128;
   const bool compact_blocks = argc < 5 || std::strcmp(argv[4], "full") != 0;
+  const bool async_mode = argc > 4 && std::strcmp(argv[4], "async") == 0;
   fdtdx_cuda::CaseData state; fdtdx_cuda::SourceData source; std::string error;
   if (!fdtdx_cuda::read_case_file(case_path, state, &error) ||
       !fdtdx_cuda::read_source_file(source_path, source, &error)) {
@@ -227,17 +276,32 @@ int main(int argc, char** argv) {
   const auto start = std::chrono::steady_clock::now();
   for(int step=0;step<steps;++step){
     check(cudaSetDevice(0),"ref E device"); update_e_kernel<true,true,true,ProfileStorage::Constant,false><<<blocks,128,3*128*sizeof(float)>>>(rh,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,dsrc_e,source.source_z,plane,step,nx,ny,nz,kC,kEta0,false); check(cudaDeviceSynchronize(),"ref E sync");
-    launch(parts[0],true,source.source_z,step,nx,ny,nz,compact_blocks); launch(parts[1],true,source.source_z,step,nx,ny,nz,compact_blocks);
-    exchange_component_plane(parts[0],parts[1],parts[0].e,parts[1].e,split,0); exchange_component_plane(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+    launch_both(parts[0],parts[1],true,source.source_z,step,nx,ny,nz,compact_blocks,async_mode);
+    if (async_mode) {
+      exchange_component_plane_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+      exchange_component_plane_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+      synchronize_parts(parts[0],parts[1]);
+    } else {
+      exchange_component_plane(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+      exchange_component_plane(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+    }
     check(cudaSetDevice(0),"ref H device"); update_h_kernel<true,true,true,ProfileStorage::Constant,false><<<blocks,128,3*128*sizeof(float)>>>(re,nullptr,nullptr,nullptr,nullptr,rh,nullptr,nullptr,rh,rph,dsrc_h,source.source_z,plane,step,nx,ny,nz,kC,kEta0); check(cudaDeviceSynchronize(),"ref H sync");
-    launch(parts[0],false,source.source_z,step,nx,ny,nz,compact_blocks); launch(parts[1],false,source.source_z,step,nx,ny,nz,compact_blocks); exchange_component_plane(parts[0],parts[1],parts[0].h,parts[1].h,split,0); exchange_component_plane(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+    launch_both(parts[0],parts[1],false,source.source_z,step,nx,ny,nz,compact_blocks,async_mode);
+    if (async_mode) {
+      exchange_component_plane_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+      exchange_component_plane_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+      synchronize_parts(parts[0],parts[1]);
+    } else {
+      exchange_component_plane(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+      exchange_component_plane(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+    }
   }
   std::vector<float> refE(3*n),refH(3*n),gotE(3*n),gotH(3*n); check(cudaSetDevice(0),"read ref"); check(cudaMemcpy(refE.data(),re,refE.size()*sizeof(float),cudaMemcpyDeviceToHost),"read ref E"); check(cudaMemcpy(refH.data(),rh,refH.size()*sizeof(float),cudaMemcpyDeviceToHost),"read ref H"); gather(parts[0],parts[0].e,nz,gotE); gather(parts[1],parts[1].e,nz,gotE); gather(parts[0],parts[0].h,nz,gotH); gather(parts[1],parts[1].h,nz,gotH);
   const size_t no_diff = static_cast<size_t>(-1); size_t ed=no_diff,hd=no_diff;
   for(size_t i=0;i<refE.size();++i) if(std::memcmp(&refE[i],&gotE[i],sizeof(float))!=0){ed=i;break;}
   for(size_t i=0;i<refH.size();++i) if(std::memcmp(&refH[i],&gotH[i],sizeof(float))!=0){hd=i;break;}
   const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-  std::printf("component_source_bitwise=%s E=%s H=%s steps=%d compact_blocks=%s elapsed_ms=%.3f\n",(ed==no_diff&&hd==no_diff)?"passed":"failed",ed==no_diff?"passed":"failed",hd==no_diff?"passed":"failed",steps,compact_blocks?"true":"false",elapsed_ms);
+  std::printf("component_source_bitwise=%s E=%s H=%s steps=%d compact_blocks=%s async=%s elapsed_ms=%.3f\n",(ed==no_diff&&hd==no_diff)?"passed":"failed",ed==no_diff?"passed":"failed",hd==no_diff?"passed":"failed",steps,compact_blocks?"true":"false",async_mode?"true":"false",elapsed_ms);
   if(ed!=no_diff) std::printf("first_E_diff index=%zu ref=%.9g got=%.9g\n",ed,refE[ed],gotE[ed]);
   if(hd!=no_diff) std::printf("first_H_diff index=%zu ref=%.9g got=%.9g\n",hd,refH[hd],gotH[hd]);
   destroy(parts[0]); destroy(parts[1]); cudaFree(re);cudaFree(rh);cudaFree(rpe);cudaFree(rph);cudaFree(rm);cudaFree(dsrc_e);cudaFree(dsrc_h); return (ed!=no_diff||hd!=no_diff)?1:0;
