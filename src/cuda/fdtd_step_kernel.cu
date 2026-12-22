@@ -22,27 +22,32 @@ int main(int argc, char** argv) {
   const bool small = xl || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
   const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
-  const bool double_buffer = native && argc == 5 && std::strcmp(argv[4], "--double-buffer") == 0;
-  const bool single_buffer = native && argc == 5 && std::strcmp(argv[4], "--in-place") == 0;
-  // S and periodic XL share the same small working grid. M favors double buffering.
-  const bool in_place = single_buffer || (small && !double_buffer);
   const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
-  int native_steps = grid.steps;
-  const bool prefix = native && argc == 6 && std::strcmp(argv[4], "--steps") == 0;
-  if (prefix) {
-    char* end = nullptr;
-    long value = std::strtol(argv[5], &end, 10);
-    if (*end || value < 1 || value > grid.steps) {
-      std::fprintf(stderr, "expected a step count between 1 and %d\n", grid.steps);
-      return 1;
-    }
-    native_steps = static_cast<int>(value);
-  }
+  int native_steps = grid.steps, slab = 0;
+  bool in_place = small;
   if (native) {
-    if ((argc != 4 && !prefix && !double_buffer && !single_buffer) || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place|--steps N]\n", argv[0]);
+    bool valid = argc >= 4 && (!std::strcmp(argv[3], "x") || !std::strcmp(argv[3], "y"));
+    bool buffer_set = false, steps_set = false;
+    for (int i = 4; valid && i < argc; ++i) {
+      const std::string option(argv[i]);
+      if ((option == "--in-place" || option == "--double-buffer") && !buffer_set) {
+        in_place = option == "--in-place";
+        buffer_set = true;
+      } else if (((option == "--steps" && !steps_set) || (option == "--slab" && !slab)) && i+1 < argc) {
+        char* end = nullptr;
+        long value = std::strtol(argv[++i], &end, 10);
+        valid = !*end && value >= 1 && value <= (option == "--steps" ? grid.steps : grid.nx);
+        if (valid && option == "--steps") {
+          native_steps = static_cast<int>(value);
+          steps_set = true;
+        } else if (valid) slab = static_cast<int>(value);
+      } else valid = false;
+    }
+    if (!valid || (slab && buffer_set && !in_place)) {
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place] [--steps N] [--slab width]\n", argv[0]);
       return 1;
     }
+    if (slab) in_place = true;
     positional = {argv[1], argv[2]};
     gaussian = material_first = plane_detector = true;
     src_z = grid.source_z;
@@ -475,10 +480,37 @@ int main(int argc, char** argv) {
       std::swap(dH, dHo); std::swap(dpH, dpHo);
     }
   } else for (int it = 0; it < steps; ++it) {
-    CUDA_OK(launch_e(stream, dH, dpE, dE, dEo, dpEo, it));
-    std::swap(dE, dEo); std::swap(dpE, dpEo);
-    CUDA_OK(launch_h(stream, dE, dpH, dH, dHo, dpHo, it));
-    std::swap(dH, dHo); std::swap(dpH, dpHo);
+    if (slab) {
+      // E(x) uses H(x-1,x), then H(x) uses E(x,x+1). Keep the
+      // last H plane of each slab untouched until the next E slab
+      // consumes it. Finish periodic H(nx-1) with the updated E(0).
+      const int yz = ny*nz;
+      int h_start = 0;
+      for (int first = 0; first < nx; first += slab) {
+        const int last = std::min(nx, first+slab);
+        const int h_stop = last == nx ? nx : last-1;
+        const int e_blocks = ((last-first)*yz + threads-1)/threads;
+        update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true>
+            <<<e_blocks,threads,3*threads*sizeof(float),stream>>>(
+                dH,nullptr,db,da,nullptr,nullptr,nullptr,d_material_id,nullptr,
+                dE,dpE,dsrc_e,src_z,1,it,nx,ny,nz,c,eta0,true,first*yz,last*yz);
+        CUDA_OK(cudaGetLastError());
+        if (h_stop > h_start) {
+          const int h_blocks = ((h_stop-h_start)*yz + threads-1)/threads;
+          update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true>
+              <<<h_blocks,threads,3*threads*sizeof(float),stream>>>(
+                  dE,nullptr,db,da,nullptr,nullptr,nullptr,nullptr,
+                  dH,dpH,dsrc_h,src_z,1,it,nx,ny,nz,c,eta0,h_start*yz,h_stop*yz);
+          CUDA_OK(cudaGetLastError());
+        }
+        h_start = h_stop;
+      }
+    } else {
+      CUDA_OK(launch_e(stream, dH, dpE, dE, dEo, dpEo, it));
+      std::swap(dE, dEo); std::swap(dpE, dpEo);
+      CUDA_OK(launch_h(stream, dE, dpH, dH, dHo, dpHo, it));
+      std::swap(dH, dHo); std::swap(dpH, dpHo);
+    }
     if (trace_enabled) trace_cell_kernel<<<1,1,0,stream>>>(dE,dH,dpE,dpH,dtrace,trace_q,it,n);
     if (trace_enabled) CUDA_OK(cudaGetLastError());
     if (!write_checkpoint(it + 1)) {

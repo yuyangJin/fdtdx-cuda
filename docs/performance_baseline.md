@@ -495,3 +495,28 @@ M 原版 80.341 s（JIT 2.194 s、执行 49.172 s），CUDA 5.464 s
 source scripts/load_env.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 tests/benchmark_native_grids.sh
 ```
+
+## #56 沿 x 分块，单时间步实验，未采用
+
+电场 E(x) 需要 H(x−1) 和 H(x)，磁场 H(x) 需要 E(x) 和 E(x+1)。
+沿 x 扫描时，每块的最后一层磁场推迟到下一块计算，周期末端使用更新后的
+第 0 层电场。这样能原地更新，且不会过早覆盖邻居数据。仅对原生输入开放
+实验参数 `--slab N`。后续工作从 #55 继续，默认版本不引入此实现。
+
+octave A100 PCIe 40GB 作业 334072，M 的 2048 步扫描宽度
+4、8、12、16、20、27、40、80，GPU 时间分别为
+0.836、0.670、0.616、0.602、0.600、0.612、0.594、0.568 s。
+最宽时相当于整域更新。作业 334073，对比原版 CUDA 默认双缓冲与宽度
+16 原地更新。M 80×80×600 介质柱 x 偏振 16784 步，各三次中位数，
+完整进程 5.153 → 5.518 s，慢 7.1%，GPU 4.581 → 4.955 s，
+回传 0.0303 → 0.0298 s，状态写入 0.1625 → 0.1629 s。
+每步场更新从 2 次启动增加到 10 次。构建 6.392 s，nvcc -O3 --fmad=false
+-arch=sm_80，128 线程。S 40×40×300 y 偏振 8392 步另测宽度 1、7、40。
+与原始 fdtdx 0.6.2 参考相比，每组完整场和探测器均逐字节相等，
+array_equal=True，最大绝对误差、最大相对误差及非零差异数为 0。
+
+```bash
+source scripts/load_env.sh
+make -j2 && tests/check_pure_cuda_runtime.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_x_slabs.sh
+```

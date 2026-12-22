@@ -85,24 +85,26 @@ __device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, cons
   return inv_eps[component * n + q];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant, bool Slab = false>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
                                 const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
                                 const float* __restrict__ sigma_e,
                                 float* __restrict__ E_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
-                                int nx, int ny, int nz, float c, float eta0, bool material_first = false) {
+                                int nx, int ny, int nz, float c, float eta0, bool material_first = false,
+                                int begin = 0, int end = 0) {
   // Neighbor reads use the opposite field. Each thread owns its local field and psi.
   const float* E = InPlace ? E_out : E_in;
   const float* psi = InPlace ? psi_out : psi_in;
   extern __shared__ float tile[];
-  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  int q = (Slab ? begin : 0) + blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
+  const int limit = Slab ? end : n;
   int lane = threadIdx.x, stride = blockDim.x;
-  if (q < n) { tile[lane] = H[q]; tile[stride + lane] = H[n + q]; tile[2*stride + lane] = H[2*n + q]; }
+  if (q < limit) { tile[lane] = H[q]; tile[stride + lane] = H[n + q]; tile[2*stride + lane] = H[2*n + q]; }
   __syncthreads();
-  if (q >= n) return;
+  if (q >= limit) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
   int qm_i = idx3(im, j, k, nx, ny, nz), qm_j = idx3(i, jm, k, nx, ny, nz);
@@ -161,23 +163,25 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant, bool Slab = false>
 __global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H_in,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
                                 float* __restrict__ H_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
-                                int nx, int ny, int nz, float c, float eta0) {
+                                int nx, int ny, int nz, float c, float eta0,
+                                int begin = 0, int end = 0) {
   // Neighbor reads use the opposite field. Each thread owns its local field and psi.
   const float* H = InPlace ? H_out : H_in;
   const float* psi = InPlace ? psi_out : psi_in;
   extern __shared__ float tile[];
-  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  int q = (Slab ? begin : 0) + blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
+  const int limit = Slab ? end : n;
   int lane = threadIdx.x, stride = blockDim.x;
-  if (q < n) { tile[lane] = E[q]; tile[stride + lane] = E[n + q]; tile[2*stride + lane] = E[2*n + q]; }
+  if (q < limit) { tile[lane] = E[q]; tile[stride + lane] = E[n + q]; tile[2*stride + lane] = E[2*n + q]; }
   __syncthreads();
-  if (q >= n) return;
+  if (q >= limit) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
   int qp_i = idx3(ip, j, k, nx, ny, nz), qp_j = idx3(i, jp, k, nx, ny, nz);
