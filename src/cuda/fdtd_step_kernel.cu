@@ -450,12 +450,46 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     phase = std::move(detector.phase);
     have_detector=true;
   }
+  std::vector<float> generic_source_e, generic_source_h;
+  bool generic_uniform_source = false;
+  if (generic_time_block_width && gaussian) {
+    std::fprintf(stderr, "--generic-time-block does not yet support --gaussian-plane\n");
+    return 1;
+  }
+  if (generic_time_block_width && positional.size() >= 4) {
+    if (src_e.size() < static_cast<size_t>(steps) * 3 * plane ||
+        src_h.size() < static_cast<size_t>(steps) * 3 * plane) {
+      std::fprintf(stderr, "--generic-time-block source size is invalid\n");
+      return 1;
+    }
+    generic_source_e.resize(static_cast<size_t>(steps) * 3);
+    generic_source_h.resize(static_cast<size_t>(steps) * 3);
+    generic_uniform_source = true;
+    for (int step = 0; step < steps && generic_uniform_source; ++step) {
+      for (int component = 0; component < 3 && generic_uniform_source; ++component) {
+        const size_t base = (static_cast<size_t>(step) * 3 + component) * plane;
+        generic_source_e[static_cast<size_t>(step) * 3 + component] = src_e[base];
+        generic_source_h[static_cast<size_t>(step) * 3 + component] = src_h[base];
+        for (int q = 1; q < plane; ++q) {
+          if (src_e[base + q] != src_e[base] || src_h[base + q] != src_h[base]) {
+            generic_uniform_source = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!generic_uniform_source) {
+      std::fprintf(stderr, "--generic-time-block requires a uniform plane source\n");
+      return 1;
+    }
+  }
   if (generic_time_block_width &&
-      (gaussian || positional.size() >= 4 || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
-    std::fprintf(stderr, "--generic-time-block currently supports propagation-only cases without source, detector, checkpoint, or trace\n");
+      (have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
+    std::fprintf(stderr, "--generic-time-block currently supports no detector, checkpoint, or trace output\n");
     return 1;
   }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
+  float *generic_source_e_d = nullptr, *generic_source_h_d = nullptr;
   unsigned char* d_material_id = nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
@@ -534,6 +568,12 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     fdtdx_cuda::generate_plane<<<(steps+255)/256,256>>>(spec,dsrc_e,dsrc_h,steps);
     CUDA_OK(cudaGetLastError());
   } else if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
+  if (generic_uniform_source) {
+    CUDA_OK(cudaMalloc(&generic_source_e_d, generic_source_e.size() * sizeof(float)));
+    CUDA_OK(cudaMalloc(&generic_source_h_d, generic_source_h.size() * sizeof(float)));
+    CUDA_OK(cudaMemcpy(generic_source_e_d, generic_source_e.data(), generic_source_e.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemcpy(generic_source_h_d, generic_source_h.data(), generic_source_h.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
   float* d_omega = nullptr;
   const size_t phasor_size = spectrum ? bic::output_floats : 4;
   constexpr int detector_threads = 512;
@@ -575,7 +615,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   // later work, but use the reference-order kernel until a bitwise proof is
   // available.
   bool use_lossless = false;
-  if (cuda_graph && (gaussian || !src_e.empty() || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
+  if (cuda_graph && (gaussian || !src_e.empty() || generic_uniform_source || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
     std::fprintf(stderr, "--cuda-graph requires no source, detector, checkpoint, or trace output\n");
     return 1;
   }
@@ -807,7 +847,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // overlap in e0/e1 and h0/h1 supplies the one-plane dependency halo.
     const int slab_width = generic_time_block_width;
     const int batch_depth = generic_time_block_depth;
-    const pillar::Grid generic_grid{nx, ny, nz, 0, steps, -1, -1, 0.0};
+    const pillar::Grid generic_grid{nx, ny, nz, 0, steps, src_z, -1, 0.0};
     const dim3 block(slab_width, 128 / slab_width);
     const dim3 grid_xy(ny / block.y, nx);
     auto enqueue_time_batch = [&](int base, int count) -> cudaError_t {
@@ -823,14 +863,14 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
             const dim3 launch(grid_xy.x, grid_xy.y, (e1-e0+slab_width-1)/slab_width);
             time_block::update<true, 0, false, false><<<launch,block,0,stream>>>(
                 dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
-                nullptr,step,generic_grid,e0,e1,c);
+                generic_source_e_d,step,generic_grid,e0,e1,c);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (h1 > h0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (h1-h0+slab_width-1)/slab_width);
             time_block::update<false, 0, false, false><<<launch,block,0,stream>>>(
                 dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
-                nullptr,step,generic_grid,h0,h1,c);
+                generic_source_h_d,step,generic_grid,h0,h1,c);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
         }
@@ -838,7 +878,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       return cudaSuccess;
     };
     cudaGraphExec_t time_graph = nullptr;
-    if (steps >= 2 * batch_depth) {
+    // Source values are indexed by the host step. A captured graph would
+    // retain the first batch's step arguments, so source runs use direct
+    // launches until a parameterized graph path is implemented.
+    if (steps >= 2 * batch_depth && !generic_uniform_source) {
       cudaGraph_t graph = nullptr;
       CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
       CUDA_OK(enqueue_time_batch(0, batch_depth));
@@ -1011,7 +1054,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(generic_profiles); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(generic_profiles); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(generic_source_e_d); cudaFree(generic_source_h_d); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
 
 static int run_pillar_response(int argc, char** argv, const char* mode) {
