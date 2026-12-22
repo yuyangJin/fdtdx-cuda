@@ -129,7 +129,25 @@ stack frame 为 0，spill stores 和 spill loads 均为 0。pack kernel 使用 8
 
 plane-major async 在完整 M 长序列上约比 component-major async 快 1.16 倍。
 该 kernel 的 E/H 版本在 A100 `sm_80` 上均使用 32 个寄存器，没有 spill。该结果
-仍属于多 GPU 原型，尚未接入生产 CLI。
+仍属于多 GPU 原型，尚未接入已有 `fdtd_step_kernel` CLI。
+
+### 独立多 GPU CLI
+
+基于同一 plane-major kernel 新增了纯 C++/CUDA 程序 `build/fdtd_multi_gpu`。
+它读取标准 case 和 source 文件，在两张 GPU 上完成 E/H 更新与异步 halo 交换，
+最后写出标准 state 文件。真实 M 输入的 16,784 步结果与单 GPU CUDA CLI 逐元素
+比较如下。
+
+| 数组 | `array_equal` | `max_abs` | `max_rel` | `nonzero` |
+|---|---|---:|---:|---:|
+| E | True | 0 | 0 | 0 |
+| H | True | 0 | 0 | 0 |
+| psi_E | True | 0 | 0 | 0 |
+| psi_H | True | 0 | 0 | 0 |
+
+A100 测量中，多 GPU CLI wall time 约 12.36 秒，单 GPU CUDA CLI wall time 约
+8.30 秒。当前实现约为 0.67 倍，通信和每步同步开销超过了双 GPU 的计算收益，
+因此该 CLI 目前作为可运行的精度正确原型，不能计入正式加速比。
 
 ## 已测试但没有纳入正式代码的方案
 
