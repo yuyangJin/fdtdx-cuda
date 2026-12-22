@@ -1,7 +1,12 @@
 #include <cmath>
 #include <algorithm>
 #include "fdtd_kernels.cuh"
+#include "gaussian_plane.cuh"
 int main(int argc, char** argv) {
+  bool gaussian = false;
+  int src_z = -1;
+  double dx = 0, wavelength = 0, bandwidth = 0;
+  float h_offset = 0;
   bool plane_detector = false;
   float dt = 0, omega = 0;
   bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
@@ -13,6 +18,16 @@ int main(int argc, char** argv) {
   std::vector<const char*> positional;
   for (int ai = 1; ai < argc; ++ai) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
+    else if (std::strcmp(argv[ai], "--gaussian-plane") == 0) {
+      if (ai + 5 >= argc) return 1;
+      gaussian = true;
+      src_z = std::atoi(argv[++ai]);
+      dx = std::strtod(argv[++ai], nullptr);
+      wavelength = std::strtod(argv[++ai], nullptr);
+      bandwidth = std::strtod(argv[++ai], nullptr);
+      h_offset = std::strtof(argv[++ai], nullptr);
+      if (!(dx > 0 && wavelength > 0 && bandwidth > 0 && std::isfinite(dx+wavelength+bandwidth+h_offset))) return 1;
+    }
     else if (std::strcmp(argv[ai], "--plane-detector") == 0) plane_detector = true;
     else if (std::strcmp(argv[ai], "--detector-clock") == 0) {
       if (ai + 2 >= argc) return 1;
@@ -56,7 +71,7 @@ int main(int argc, char** argv) {
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector + record_detector + plane_detector > 1) ||
       ((plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -188,8 +203,21 @@ int main(int argc, char** argv) {
           }
         }
   }
-  int src_z=-1, plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
-  if (positional.size() >= 4) {
+  int plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
+  const int source_stride = gaussian ? 1 : plane;
+  if (gaussian) {
+    if (positional.size() < 4 || (std::strcmp(positional[3], "x") && std::strcmp(positional[3], "y")) ||
+        src_z < 0 || src_z >= nz || steps <= 0 || steps > INT32_MAX/3) {
+      std::fprintf(stderr, "Gaussian plane requires x or y, valid z and positive steps\n");
+      return 1;
+    }
+    for (size_t q = src_z; q < ie.size(); q += nz) {
+      if (ie[q] != 1 || im[q] != 1 || se[q] != 0 || sh[q] != 0) {
+        std::fprintf(stderr, "Gaussian plane requires vacuum at source z\n");
+        return 1;
+      }
+    }
+  } else if (positional.size() >= 4) {
     fdtdx_cuda::SourceData source;
     std::string source_error;
     if (!fdtdx_cuda::read_source_file(positional[3], source, &source_error) ||
@@ -245,7 +273,14 @@ int main(int argc, char** argv) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
     CUDA_OK(cudaMemcpy(d_material_id, material_ids.data(), material_ids.size() * sizeof(unsigned char), cudaMemcpyHostToDevice));
   }
-  if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
+  if (gaussian) {
+    auto spec = fdtdx_cuda::gaussian_plane(dx, wavelength, bandwidth, .99/std::sqrt(3.),
+                                           plane, h_offset, positional[3][0] == 'y');
+    CUDA_OK(alloc(&dsrc_e, 3ull*steps*nf));
+    CUDA_OK(alloc(&dsrc_h, 3ull*steps*nf));
+    fdtdx_cuda::generate_plane<<<(steps+255)/256,256>>>(spec,dsrc_e,dsrc_h,steps);
+    CUDA_OK(cudaGetLastError());
+  } else if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
   int detector_blocks = (plane + 255) / 256;
   if (have_detector) {
     CUDA_OK(alloc(&dphase,phase.size()*nf)); CUDA_OK(cudaMemcpy(dphase,phase.data(),phase.size()*nf,cudaMemcpyHostToDevice));
@@ -272,7 +307,7 @@ int main(int argc, char** argv) {
   // later work, but use the reference-order kernel until a bitwise proof is
   // available.
   bool use_lossless = false;
-  if (cuda_graph && (!src_e.empty() || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
+  if (cuda_graph && (gaussian || !src_e.empty() || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
     std::fprintf(stderr, "--cuda-graph requires no source, detector, checkpoint, or trace output\n");
     return 1;
   }
@@ -303,18 +338,18 @@ int main(int argc, char** argv) {
   };
   auto launch_e = [&](cudaStream_t s, float* h_in, float* pe_in, float* e_in,
                       float* e_out, float* pe_out, int time_step) -> cudaError_t {
-    if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
-    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
-    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
+    if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
+    else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     return cudaGetLastError();
   };
   auto launch_h = [&](cudaStream_t s, float* e_in, float* ph_in, float* h_in,
                       float* h_out, float* ph_out, int time_step) -> cudaError_t {
-    if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,s>>>(e_in,ph_in,db,da,dik,h_in,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (sparse_psi) update_h_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,c,eta0);
-    else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,c,eta0);
-    else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,s>>>(e_in,ph_in,db,da,dik,h_in,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
+    else if (sparse_psi) update_h_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     return cudaGetLastError();
   };
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0, stream));

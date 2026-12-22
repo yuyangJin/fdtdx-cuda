@@ -279,3 +279,38 @@ curl 参考四组场均 array_equal=True，最大绝对和相对误差及差异�
 | H | 2.81775101e-8 | 54210.2383 | 11519572 |
 | psi_E | 3.69100093e-8 | 1337920.12 | 2534375 |
 | psi_H | 2.79673475e-8 | 3497911.5 | 2534393 |
+
+## #46 CUDA 直接生成高斯平面光源
+
+正入射的均匀平面波在同一时刻、同一平面上的 6400 个点取值相同。
+新路径每个时间步由一个 GPU 线程按高斯包络和载波计算六个分量，
+空间更新时整面共享。16,784 步的光源数据从 2,578,022,400 字节减至
+402,816 字节，免去光源文件读入及主机到 GPU 的拷贝。
+原有文件输入仍适用于非均匀光源。新选项仅用于真空中沿负 z 传播的平面波。
+参数依次为 z 索引、网格间距和波长（米）、相对带宽、以时间步为单位的
+磁场空间偏移。M 测例偏移 0.874773204 取自原版 Yee 半网格偏移，
+当前作为显式配置传入。吸收层和材料仍从测试输入文件读取。
+
+作业 334019 在 octave A100-PCIE-40GB 上交替运行，80×80×600，x 偏振，
+16,784 步，nvcc -O3 --fmad=false -arch=sm_80，场更新每块 128 线程。
+六次均与原版完整参考逐字节一致。下表为同一二进制的三次中位数。
+
+|范围|文件输入|CUDA 直接生成|加速|
+|---|---:|---:|---:|
+|CLI 含初始化、输入输出和光源准备|8.885 s|6.218 s|1.43×|
+|CUDA event 时间推进含探测器，不含光源准备|4.697 s|4.658 s|1.008×|
+
+主要收益来自减少数据搬运。作业 334016 核对 x 偏振全部时间样本，
+334017、334018 分别对照原版 fdtdx 0.6.2、JAX 0.7.2 的 x、y 偏振，
+随机键 0。两种偏振的 E、H、psi_E、psi_H 及探测器复数均 array_equal=True，
+最大绝对误差、最大相对误差和差异数为零。y 参考 SHA256 为
+`2d6ea121bf8b0d2a3500d5229e5881c0ca7c84220f8f6f58c50ba1f7cd0968f3`。
+
+```bash
+source scripts/load_env.sh
+make -j2 all build/plane_samples
+for pol in x y; do
+  FDTD_POL=$pol srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=32G tests/run_original_m.sh
+done
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G bash -lc 'source scripts/load_env.sh && FDTD_SOURCE_STEPS=16784 python tests/check_upstream_source.py && python tests/compare_plane.py && tests/benchmark_plane.sh'
+```

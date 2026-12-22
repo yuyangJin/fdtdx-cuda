@@ -106,7 +106,9 @@ def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_
 if __name__ == "__main__":
     assert Path(fdtdx.__file__).resolve() == dist.locate_file("fdtdx/__init__.py").resolve()
     print(rev, fdtdx.__file__, jax.__version__, jax.devices())
-    simulate, arrays, mask, config = build(5, 1, "x")
+    pol = os.environ.get("FDTD_POL", "x")
+    assert pol in ("x", "y")
+    simulate, arrays, mask, config = build(5, 1, pol)
     assert config.time_steps_total == 16784
     jax.block_until_ready((arrays, mask))
     start = time.perf_counter()
@@ -115,7 +117,7 @@ if __name__ == "__main__":
     start = time.perf_counter()
     result = jax.block_until_ready(fn(arrays, mask))
     print("run_s", time.perf_counter() - start, "phasor", result[-1])
-    dest = root / "tests/data/upstream_m.bin"
+    dest = root / ("tests/data/upstream_m.bin" if pol == "x" else "tests/data/upstream_m_y.bin")
     dest.parent.mkdir(exist_ok=True)
     with dest.open("wb") as stream:
         stream.write(struct.pack("3i", 80, 80, 600))

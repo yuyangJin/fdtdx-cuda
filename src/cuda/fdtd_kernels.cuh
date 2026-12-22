@@ -140,15 +140,15 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 0, q, n);
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + increment(cx, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
-  E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + (plane == 1 ? 0 : i*ny+j)];
   se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 1, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[N+q] + increment(cy, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
-  E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + (plane == 1 ? 0 : i*ny+j)];
   se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 2, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[2*N+q] + increment(cz, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
-  E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+  E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
 template <bool UseZProfile, bool SparsePsi = false>
@@ -208,15 +208,15 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   float sh = read_sigma_h_profile<UseZProfile>(sigma_h, q), im = read_inv_mu_profile<UseZProfile>(inv_mu, q);
   float f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   float hv = f0 * H[q] - c * cx * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
-  H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + i*ny+j];
+  H_out[q] = hv; if (src != nullptr && k == src_z) H_out[q] += src[(time_step*3+0)*plane + (plane == 1 ? 0 : i*ny+j)];
   sh = read_sigma_h_profile<UseZProfile>(sigma_h, N+q); im = read_inv_mu_profile<UseZProfile>(inv_mu, N+q);
   f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   hv = f0 * H[N+q] - c * cy * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
-  H_out[N+q] = hv; if (src != nullptr && k == src_z) H_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
+  H_out[N+q] = hv; if (src != nullptr && k == src_z) H_out[N+q] += src[(time_step*3+1)*plane + (plane == 1 ? 0 : i*ny+j)];
   sh = read_sigma_h_profile<UseZProfile>(sigma_h, 2*N+q); im = read_inv_mu_profile<UseZProfile>(inv_mu, 2*N+q);
   f0 = 1.0f - c * sh / eta0 * im / 2.0f;
   hv = f0 * H[2*N+q] - c * cz * im; if (sh != 0.0f) hv = hv / (1.0f + c * sh / eta0 * im / 2.0f);
-  H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
+  H_out[2*N+q] = hv; if (src != nullptr && k == src_z) H_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
 // Lossless specialization used by the report benchmark. It keeps exactly the
@@ -244,7 +244,7 @@ __global__ void update_e_lossless_kernel(const float* H, const float* psi, const
   float cz=interior?(dxy+p4)-(dyx+p5):(invk[q]*dxy+p4)-(invk[N+q]*dyx+p5), ie=inv_eps[q];
   E_out[q]=E[q]+c*cx*ie; E_out[N+q]=E[N+q]+c*cy*ie; E_out[2*N+q]=E[2*N+q]+c*cz*ie;
   if (src != nullptr && k == src_z) {
-    E_out[q]+=src[(time_step*3+0)*plane+i*ny+j]; E_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j]; E_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];
+    E_out[q]+=src[(time_step*3+0)*plane+(plane == 1 ? 0 : i*ny+j)]; E_out[N+q]+=src[(time_step*3+1)*plane+(plane == 1 ? 0 : i*ny+j)]; E_out[2*N+q]+=src[(time_step*3+2)*plane+(plane == 1 ? 0 : i*ny+j)];
   }
 }
 
@@ -269,7 +269,7 @@ __global__ void update_h_lossless_kernel(const float* E, const float* psi, const
   float cy=interior?(dzx+p2)-(dxz+p3):(invk[2*N+q]*dzx+p2)-(invk[q]*dxz+p3);
   float cz=interior?(dxy+p4)-(dyx+p5):(invk[q]*dxy+p4)-(invk[N+q]*dyx+p5);
   H_out[q]=H[q]-c*cx;H_out[N+q]=H[N+q]-c*cy;H_out[2*N+q]=H[2*N+q]-c*cz;
-  if(src!=nullptr&&k==src_z){H_out[q]+=src[(time_step*3+0)*plane+i*ny+j];H_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j];H_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];}
+  if(src!=nullptr&&k==src_z){H_out[q]+=src[(time_step*3+0)*plane+(plane == 1 ? 0 : i*ny+j)];H_out[N+q]+=src[(time_step*3+1)*plane+(plane == 1 ? 0 : i*ny+j)];H_out[2*N+q]+=src[(time_step*3+2)*plane+(plane == 1 ? 0 : i*ny+j)];}
 }
 
 // Yee interpolation onto Ez. x/y wrap, while z has a zero ghost plane.
