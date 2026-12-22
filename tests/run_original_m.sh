@@ -9,12 +9,14 @@ base=${HOLO_ROOT:-../HOLO}/profiling/fdtd_M_full
 ref=tests/data/upstream_m.bin
 if [[ ${1:-} != --reuse ]]; then
   python -u tests/original_m.py
+  python -u tests/probe_upstream_cpml.py
+  FDTD_SOURCE_STEPS=16784 python -u tests/check_upstream_source.py
 fi
 sha256sum "$ref" "${base}_expected.bin"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-time build/fdtd_step_kernel "${base}_case.bin" "$tmp/state" 16784 \
-  "${base}_source.bin" "${base}_detector.bin" --record-detector
+time build/fdtd_step_kernel tests/data/direct_cpml.bin "$tmp/state" 16784 \
+  tests/data/direct_source_16784.bin "${base}_detector.bin" --record-detector --material-first
 status=0
 python tests/compare_state.py "$ref" "$tmp/state" || status=1
 python - "$ref" "$tmp/state.phasor" <<'PY' || status=1

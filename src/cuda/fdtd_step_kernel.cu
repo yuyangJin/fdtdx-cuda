@@ -3,7 +3,7 @@
 #include "fdtd_kernels.cuh"
 int main(int argc, char** argv) {
   bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
-  bool sparse_psi = true;
+  bool sparse_psi = true, material_first = false;
   bool z_profile = true, z_profile_explicit = false;
   std::string checkpoint_prefix;
   std::string trace_output;
@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
     else if (std::strcmp(argv[ai], "--cuda-graph") == 0) cuda_graph = true;
+    else if (std::strcmp(argv[ai], "--material-first") == 0) material_first = true;
     else if (std::strcmp(argv[ai], "--dense-psi") == 0) sparse_psi = false;
     else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
     else if (std::strcmp(argv[ai], "--no-z-profile") == 0) z_profile = false;
@@ -45,7 +46,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -289,9 +290,9 @@ int main(int argc, char** argv) {
   auto launch_e = [&](cudaStream_t s, float* h_in, float* pe_in, float* e_in,
                       float* e_out, float* pe_out, int time_step) -> cudaError_t {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0);
-    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0);
-    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0);
+    else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
+    else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,plane,time_step,nx,ny,nz,c,eta0,material_first);
     return cudaGetLastError();
   };
   auto launch_h = [&](cudaStream_t s, float* e_in, float* ph_in, float* h_in,

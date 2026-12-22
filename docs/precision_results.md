@@ -247,3 +247,42 @@ array_equal=True，最大绝对误差、相对误差和差异数量均为零。
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/run_detector_precision.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=32G tests/run_original_m.sh
 ```
+
+## #43、#44 完整 M 场量逐字节一致，探测器未通过
+
+A100-PCIE-40GB，fdtdx 0.6.2，JAX 0.7.2，float32，键 0，x 偏振，
+80×80×600，16,784 步。参考来自 #41 的 run_fdtd，SHA256 同上。
+测试输入导出只用原版光源及旋度函数，未从最终参考场提取数据。
+
+1. 作业 333999 的第 2 步电场在 z=437 有 6400 点不同。原版光源直接计算
+   与历史表的完整序列相比，Ex 有 2075 个时间样本不同，Hy 有 2036 个。
+   改用直接采样后，作业 334003 的第 2、4、16、32、64、65、66 步全部一致。
+2. 对吸收层递推 ψ'=bψ+aΔ，用单位差分配零初值测 a，再用零差分配单位初值测 b。
+   两条 z 剖面的 a 各有 183 项与旧输入不同，最大绝对差 4.47e-8，b 全相同。
+   更新测试输入后，作业 334004 的第 72、80 步四组场一致。128 步辅助场
+   一致，电磁场仍有 289826、301919 个差异。
+3. CLI 的 --material-first 先用 float32 算 c×逆介电常数，再乘旋度。
+   默认保留逐步运行的顺序。作业 334007 实验版本的第 128、1024 步全部一致。
+   正式构建 nvcc -O3 --fmad=false -arch=sm_80，作业 334010 的结果如下。
+
+|量|array_equal|最大绝对误差|最大相对误差|差异数|
+|---|---|---:|---:|---:|
+|E、H、psi_E、psi_H 各自|True|0|0|0|
+|探测器两个复数|False|1.0464816e-5|4.5912902e-6|2|
+
+状态文件前 276480012 字节通过 cmp。探测器使用历史相位表及 --record-detector，
+脚本仍返回 1。时间推进 4.552 秒，探测器归约 0.357 秒，CLI 共 11.214 秒，
+不含测试输入生成。纯 CUDA 运行时检查通过。光源和吸收层输入的独立 C++ 生成
+尚待验证，此结论仅适用于指定输入与 CLI 选项，不延伸到对象 API。
+
+按 #41 的完整命令运行 tests/run_original_m.sh 会重新生成参考及输入。
+若已有 upstream_m.bin、direct_cpml.bin 和 direct_source_16784.bin，
+可追加 --reuse。短序列诊断在同一 octave A100 分配内执行以下命令。
+
+```bash
+source scripts/load_env.sh
+python tests/check_upstream_source.py
+python tests/probe_upstream_cpml.py
+FDTD_PREFIX_CASE=tests/data/direct_cpml.bin FDTD_PREFIX_SOURCE=tests/data/direct_source_1024.bin \
+  python tests/upstream_prefix.py 72 80
+```

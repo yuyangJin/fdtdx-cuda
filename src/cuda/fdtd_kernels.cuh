@@ -85,7 +85,7 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
                                 const float* __restrict__ sigma_e,
                                 float* __restrict__ E_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
-                                int nx, int ny, int nz, float c, float eta0) {
+                                int nx, int ny, int nz, float c, float eta0, bool material_first = false) {
   extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
@@ -132,17 +132,22 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   float cx = (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHz + p0) - (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHy + p1);
   float cy = (read_ik_profile<UseZProfile>(invk, 2, q, k, n, nz)*dzHx + p2) - (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHz + p3);
   float cz = (read_ik_profile<UseZProfile>(invk, 0, q, k, n, nz)*dxHy + p4) - (read_ik_profile<UseZProfile>(invk, 1, q, k, n, nz)*dyHx + p5);
+  // The compiled upstream M update rounds c*inv_eps before applying curl.
+  // Keep the eager product order for existing inputs unless explicitly selected.
+  auto increment = [=](float curl, float eps_inv) {
+    return material_first ? (c * eps_inv) * curl : (c * curl) * eps_inv;
+  };
   float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 0, q, n);
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
-  float ev = f0 * E[q] + c * cx * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  float ev = f0 * E[q] + increment(cx, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + i*ny+j];
   se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 1, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
-  ev = f0 * E[N+q] + c * cy * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  ev = f0 * E[N+q] + increment(cy, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + i*ny+j];
   se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 2, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
-  ev = f0 * E[2*N+q] + c * cz * ie; if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
+  ev = f0 * E[2*N+q] + increment(cz, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + i*ny+j];
 }
 
