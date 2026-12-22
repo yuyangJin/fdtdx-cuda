@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cerrno>
 #include <algorithm>
 #include "fdtd_kernels.cuh"
 #include "gaussian_plane.cuh"
@@ -24,11 +25,12 @@ int main(int argc, char** argv) {
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
   const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
   const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
+  pillar::Rectangle rectangle;
   int native_steps = grid.steps, width = 0, depth = 0;
   bool in_place = small, block_graph = false, graph_set = false;
   if (native) {
     bool valid = argc >= 4 && (!std::strcmp(argv[3], "x") || !std::strcmp(argv[3], "y"));
-    bool buffer_set = false, steps_set = false;
+    bool buffer_set = false, steps_set = false, rectangle_set = false;
     auto positive = [&](int index, int limit) {
       char* end = nullptr;
       long value = std::strtol(argv[index], &end, 10);
@@ -43,6 +45,16 @@ int main(int argc, char** argv) {
       } else if ((option == "--block-graph" || option == "--no-block-graph") && !graph_set) {
         block_graph = option == "--block-graph";
         graph_set = true;
+      } else if (option == "--width-nm" && !rectangle_set && i+2 < argc) {
+        rectangle_set = true;
+        for (double* side : {&rectangle.width_x_nm, &rectangle.width_y_nm}) {
+          const char* token = argv[++i];
+          char* end = nullptr;
+          errno = 0;
+          *side = std::strtod(token, &end);
+          valid = valid && !errno && token != end && !*end;
+        }
+        valid = valid && rectangle.valid();
       } else if (option == "--steps" && !steps_set && i+1 < argc) {
         native_steps = positive(++i, grid.steps);
         steps_set = true;
@@ -53,7 +65,7 @@ int main(int argc, char** argv) {
       } else valid = false;
     }
     if (!valid || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--width-nm X Y] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     // The M working set fits L2 in 64-plane slabs. Smaller grids and
@@ -175,8 +187,8 @@ int main(int argc, char** argv) {
   int material_count = 0;
   float *profiles = nullptr;
   if (native) {
-    const float values[] = {1.f, float(1./(1.45*1.45)), .25f};
-    CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, values, sizeof(values)));
+    const auto values = pillar::Rectangle::inverse_permittivities();
+    CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, values.data(), values.size()*nf));
     CUDA_OK(cudaMalloc(&profiles, 12*nz*nf));
     CUDA_OK(cudaMemset(profiles, 0, 12*nz*nf));
     pillar::cpml<<<(nz+127)/128,128>>>(profiles, profiles+6*nz, grid);
@@ -376,7 +388,8 @@ int main(int argc, char** argv) {
   }
   if (native) {
     CUDA_OK(cudaMalloc(&d_material_id, n));
-    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid);
+    const auto coverage = rectangle.coverage<pillar::large.nx>(nx,ny);
+    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid, coverage);
     CUDA_OK(cudaGetLastError());
   } else if (z_profile) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));

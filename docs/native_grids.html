@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–58</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–59</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm，8392 步</td><td>24.061 秒</td><td>0.616 秒</td><td>39.06 倍</td></tr>
@@ -47,6 +47,30 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <text x="704" y="213" text-anchor="middle" fill="white" style="paint-order:stroke;stroke:#176978;stroke-width:5">200 × 120 nm</text>
 <text x="704" y="398" text-anchor="middle">400 nm · 左右、前后周期重复</text>
 </svg></div><figcaption>斜线区域吸收离开计算区域的波，减小人为边界的反射。右图网格仅示意空间离散。S、M、L 每个周期分别切成 40、80、160 份。</figcaption></figure>
+<h2 id="corner">柱边从一个网格中间穿过，怎样算材料？</h2>
+<p>原来的 CUDA 程序只支持边缘恰好落在网格线上的默认矩形。把柱宽改成 203.75 × 117.5 nm 后，角落的一格里既有柱子也有空气。原始算例用 64 个点估计这一格里柱子占多少。现在 C++ 也按同一规则计算。</p>
+<figure><div class="scroll"><svg viewBox="0 0 960 370" role="img" aria-label="从上方看柱子的右上角，放大一格，64 个点中两列七行位于柱内或边上">
+<defs>
+<pattern id="cornerMesh" width="80" height="80" patternUnits="userSpaceOnUse"><path d="M0 80V0H80" fill="none" stroke="#7895ac" stroke-width="2"/></pattern>
+<pattern id="airDots" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="16" cy="16" r="5" fill="#819ab0"/></pattern>
+<pattern id="solidDots" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="16" cy="16" r="7" fill="#00635c" stroke="white" stroke-width="2"/></pattern>
+</defs>
+<text x="80" y="38">柱子右上角 · 每格 10 nm</text>
+<path fill="#eff6fa" d="M80 80h240v240H80z"/><path fill="#91d8cd" d="M80 170H255V320H80z"/>
+<rect x="80" y="80" width="240" height="240" fill="url(#cornerMesh)" stroke="#7895ac"/>
+<text x="104" y="288">柱内</text><text x="255" y="124">空气</text>
+<path d="M320 160L608 64M320 240L608 320" stroke="#ab5528" stroke-dasharray="6 5"/>
+<rect x="240" y="160" width="80" height="80" fill="none" stroke="#ab5528" stroke-width="3"/>
+<text x="608" y="38">放大一格 · 8 × 8 个采样点</text>
+<rect x="608" y="64" width="256" height="256" fill="#eff6fa"/>
+<path d="M608 96H656V320H608Z" fill="#91d8cd"/>
+<rect x="608" y="64" width="256" height="256" fill="url(#airDots)" stroke="#ab5528" stroke-width="2"/>
+<path d="M608 96H656V320" stroke="#00635c" stroke-width="2" fill="none"/>
+<rect x="608" y="96" width="64" height="224" fill="url(#solidDots)"/>
+<text x="608" y="350">2 列 × 7 行 = 14 个点计入柱内</text>
+</svg></div><figcaption>右侧第二列点正好在柱边，原版把它们计入柱内。占比为 14/64。电场更新要用逆相对介电常数，这一格取 1 + (14/64) × (0.25 − 1) = 0.8359375。</figcaption></figure>
+<p>矩形的两条边分别沿 x 和 y 方向。C++ 分别数出每列和每行有几个采样点落在柱内，GPU 将两个数相乘，直接查表得到材料值。只在建模时做一次，后续每一步都沿用同一张表。</p>
+<p>在 A100 上，96 组材料检查、10 次 S 和 M 完整仿真均与原版逐字节一致。默认 M 的端到端耗时中位数从 4.097 秒变为 4.124 秒，差异小于各自三次测量的波动范围。此项改动扩大了可用的输入范围。</p>
 <h2>每个线程算哪个点？</h2>
 <p>把空间切成小格，电场和磁场分别放在相互错开半格的位置。每个 GPU 线程负责一格，先用相邻磁场的差更新电场，再由新电场更新磁场。每个半步都覆盖整个网格，两个半步在同一条 CUDA 流中依次执行。</p>
 <figure><div class="scroll"><svg viewBox="0 0 960 310" role="img" aria-label="沿 x 方向观察，中心电场 Ex 的增量由两侧磁场 Hz 和上下磁场 Hy 的差决定">

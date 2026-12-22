@@ -7,7 +7,7 @@ CXXFLAGS ?= -O3 -std=c++17
 .PHONY: all clean
 all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a
 
-build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) $< build/fdtd_case_io.o -Iinclude -o $@
 
@@ -50,3 +50,6 @@ build/plane_samples: tests/plane_samples.cu src/cuda/gaussian_plane.cuh build/.c
 
 build/stepper_isolation: tests/stepper_isolation.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
 	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@
+
+build/pillar_material: tests/pillar_material.cu src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
+	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@

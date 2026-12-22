@@ -157,7 +157,7 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 bash -lc 'source scripts/load_env.sh &&
 将末尾的 x 换为 y 可切换偏振。输出路径可自行指定，示例文件保存在计算节点
 /tmp 下。程序写出电磁场和吸收层状态，并在同名 .phasor 文件写出 Ex、Ey
 两个 complex64 复振幅。此模式只需要编译好的程序及 CUDA 运行环境，
-无需网格、材料、光源或探测器输入文件。固定几何尺寸、材料和时间参数见
+无需网格、材料、光源或探测器输入文件。默认几何尺寸、材料和时间参数见
 src/cuda/pillar.cuh 及 docs/performance_baseline.md 的 #47。
 
 ### 10 nm 网格与两种分辨率回归
@@ -257,4 +257,25 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pill
 source scripts/load_env.sh
 make -j2 && tests/check_pure_cuda_runtime.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_block_graph.sh
+```
+
+### 改变介质柱的横向尺寸
+
+在偏振参数后添加 `--width-nm 203.75 117.5`，依次指定 x、y 方向宽度。
+默认 200 × 120 nm，每边范围为 0 到 400 nm。任一边为零时柱子消失，
+两边都为 400 nm 时形成连续薄膜。S、M、L 和 XL 都使用居中矩形，
+XL 的 64 个周期必须完全相同。柱高、材料和周期仍固定。
+每个横向网格用 8 × 8 个采样点确定材料占比，见
+[柱角处的计算示意](docs/native_grids.html#corner)。
+
+```bash
+source scripts/load_env.sh
+make -j2 build/fdtd_step_kernel build/pillar_material
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pillar-m /tmp/custom.bin x --width-nm 203.75 117.5
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c4 python tests/check_pillar_material.py
+for size in s m; do
+  for pol in x y; do
+    srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 python tests/check_pillar_widths.py "$size" "$pol"
+  done
+done
 ```

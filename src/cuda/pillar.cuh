@@ -1,9 +1,10 @@
 #pragma once
 #include <cuda_runtime.h>
 #include <cmath>
+#include "fdtdx_cuda/pillar_geometry.hpp"
 
 namespace pillar {
-// All grids align with every interface of the 400 nm periodic unit cell.
+// All grids align with the vertical interfaces of the 400 nm cell.
 // The source and monitor positions use nearest-even rounding at half cells.
 struct Grid {
   int nx, ny, nz, thickness, steps, source_z, monitor_z;
@@ -16,14 +17,17 @@ constexpr double wavelength = 633e-9, speed = 299792458.;
 constexpr double pi = 3.14159265358979323846;
 constexpr double eta = 4e-7 * pi * speed, eps = 1. / (eta * speed);
 
-__global__ void material(unsigned char* ids, Grid grid) {
+using Rectangle = fdtdx_cuda::PillarRectangle;
+using Coverage = Rectangle::Coverage<large.nx>;
+__global__ void material(unsigned char* ids, Grid grid, Coverage coverage) {
   int nx = grid.nx, ny = grid.ny, nz = grid.nz;
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   if (q >= nx*ny*nz) return;
   int x = q/(ny*nz), y = q/nz%ny, z = q%nz;
-  bool inside = x >= nx/4 && x < 3*nx/4 && y >= 7*ny/20 && y < 13*ny/20 && z < 3*nz/5;
-  // Substrate extends through the lower absorbing boundary.
-  ids[q] = z < 2*nz/5 ? 1 : (inside ? 2 : 0);
+  // Use the occupied sample count directly as the material table index.
+  // The substrate extends through the lower absorbing boundary.
+  ids[q] = z < 2*nz/5 ? Rectangle::substrate :
+           z < 3*nz/5 ? coverage.x[x]*coverage.y[y] : 0;
 }
 
 __global__ void cpml(float* a, float* b, Grid grid) {
