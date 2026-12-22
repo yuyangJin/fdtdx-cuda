@@ -1544,3 +1544,18 @@ z-slab halo 需要整个模拟过程的全局索引。此前两者共用了局�
 现在将 `source_step` 与 `region_step` 分开。M case、完整 16,784 步 source
 运行与普通 CUDA 路径的四份状态数组逐字节一致。16,784 步 source+detector
 运行的状态和 phasor 也逐字节一致。
+
+## native M 参数排查
+
+为了继续逼近 50× 端到端目标，在同一 A100、同一 M 输入和 16,784 步上扫描了
+native `--pillar-m` 的横截面线程数。三次 kernel event 的平均结果如下。
+
+| plane threads | 平均 kernel 时间 |
+|---:|---:|
+| 320 | 2.510 s |
+| 640（当前默认） | **2.485 s** |
+
+640 threads 继续保留。将 native z-profile 临时复制到 constant memory 的实验也
+通过了 bitwise 检查，但没有超过全局 profile 读取路径，因此没有合入。这个结果
+表明当前 native M 的主要瓶颈仍然是场更新阶段的数据访问和时间推进方式，单纯调
+整线程数或 profile 存储位置无法达到目标。
