@@ -575,6 +575,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     CUDA_OK(cudaMalloc(&generic_source_h_d, generic_source_h.size() * sizeof(float)));
     CUDA_OK(cudaMemcpy(generic_source_e_d, generic_source_e.data(), generic_source_e.size() * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_OK(cudaMemcpy(generic_source_h_d, generic_source_h.data(), generic_source_h.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
+  if (generic_time_block_width && generic_uniform_source) {
     CUDA_OK(cudaMalloc(&generic_step_base_d, sizeof(int)));
     CUDA_OK(cudaMemset(generic_step_base_d, 0, sizeof(int)));
     const int batch_count = (steps + generic_time_block_depth - 1) / generic_time_block_depth;
@@ -881,16 +883,17 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       for (int left = 0; left < nz; left += slab_width) {
         const int right = std::min(nz, left + slab_width);
         for (int local_t = 0; local_t < count; ++local_t) {
-          const bool indexed_source = generic_uniform_source && !have_detector;
-          const int step = indexed_source ? local_t : base + local_t;
-          const int e0 = std::max(0, left - step);
-          const int e1 = right == nz ? nz : std::min(nz, right - step);
-          const int h0 = std::max(0, left - step - 1);
-          const int h1 = right == nz ? nz : std::min(nz, right - step - 1);
+          const bool indexed_step = generic_uniform_source && !have_detector;
+          const int region_step = base + local_t;
+          const int step = indexed_step ? local_t : region_step;
+          const int* step_base = indexed_step ? generic_step_base_d : nullptr;
+          const int e0 = std::max(0, left - region_step);
+          const int e1 = right == nz ? nz : std::min(nz, right - region_step);
+          const int h0 = std::max(0, left - region_step - 1);
+          const int h1 = right == nz ? nz : std::min(nz, right - region_step - 1);
           if (e1 > e0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (e1-e0+slab_width-1)/slab_width);
             if (generic_uniform_source) {
-              const int* step_base = indexed_source ? generic_step_base_d : nullptr;
               time_block::update<true, 0, false, false, true><<<launch,block,0,stream>>>(
                   dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
                   generic_source_e_d,step,generic_grid,e0,e1,c,nullptr,step_base);
@@ -902,12 +905,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (have_detector && monitor_z >= e0 && monitor_z < e1) {
-            if (auto err = record_generic_detector(base + local_t); err != cudaSuccess) return err;
+            if (auto err = record_generic_detector(step); err != cudaSuccess) return err;
           }
           if (h1 > h0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (h1-h0+slab_width-1)/slab_width);
             if (generic_uniform_source) {
-              const int* step_base = indexed_source ? generic_step_base_d : nullptr;
               time_block::update<false, 0, false, false, true><<<launch,block,0,stream>>>(
                   dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
                   generic_source_h_d,step,generic_grid,h0,h1,c,nullptr,step_base);
