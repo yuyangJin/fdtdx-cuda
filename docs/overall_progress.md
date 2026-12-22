@@ -1,0 +1,67 @@
+# fdtdx 纯 C++/CUDA 移植进展
+
+## 一句话结论
+
+当前仓库已经有可独立运行的纯 C++/CUDA FDTD 计算路径。它不在运行时依赖
+Python 或 JAX。经过逐层精度回归和 A100 测量，稳定单偏振 M 案例的 GPU
+kernel 约为 2.49 s，端到端 wall time 约为 2.98 s，和原始 fdtdx 进程相比
+约为 22--28 倍量级。目标 50--100 倍尚未达到。
+
+## 算法和并行方式
+
+fdtdx 使用 Yee 网格表示电磁场。每个时间步先用旧的磁场 `H` 更新电场 `E`，
+再用新的 `E` 更新磁场 `H`。每个网格单元的更新只访问自己和相邻单元，因此
+最内层可以把一个 CUDA thread 绑定到一个网格单元。CPML 吸收边界还维护
+辅助 `psi` 状态，材料表提供每个单元的介电系数。
+
+当前单 GPU 路径采用 component-major 数组，E/H 的三个分量分别连续存放。CUDA
+kernel 负责场更新，host 负责输入输出和 detector 汇总。z 方向相邻值在 block
+内使用 shared memory 或 warp shuffle 复用，x/y 邻居按周期边界读取。
+
+本分支最新的 z 域原型把 z 方向切成多个局部域。每个局部域保留上下各一层
+ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo。局部计算
+仍然是一格一个 thread，跨域通信只发生在相邻域的边界平面。这一原型已经通过
+双 A100 的 kernel 级逐位比较，但尚未接入生产 CLI，因此不能计入端到端加速。
+
+## 工作清单和效果
+
+| 阶段或改动 | 当前状态 | 精度结果 | 性能或功能效果 |
+|---|---|---|---|
+| 原始 fdtdx 0.6.2 JAX 路径 | reference | 作为唯一基准 | 提供 E/H/psi 和 source/detector 参考 |
+| C++ case/state 二进制接口 | 已完成 | 多组输入逐位一致 | 运行时不再需要 Python/JAX |
+| CUDA E/H/CPML kernel | 已完成 | 随机、零场、lossy/lossless、周期边界、source、detector 测例通过 | 建立纯 CUDA 主路径 |
+| C++ source 和 detector API | 已完成 | short sequence 和 API/CLI 输出逐文件一致 | source、detector 可由 C++ 生成和消费 |
+| 多测例精度回归 | 已完成 | 逐元素 `array_equal`，通过测例的 max abs/max rel/nonzero 均为 0 | 覆盖 30 余组小中型输入和 kernel/区域级测试 |
+| z 邻居 warp shuffle | 已验证 | bitwise 回归通过 | 约 0.7% kernel 改善，收益较小 |
+| generic z-slab time blocking | 已验证 | bitwise 回归通过 | 约 1.35 倍，相比普通 CUDA kernel |
+| uniform source CUDA Graph | 已验证 | bitwise 回归通过 | 约 1.28--1.29 倍，主要减少 launch 开销 |
+| generic detector 并行路径 | 已验证 | detector 回归通过 | 当前约 0.91 倍，未计为加速 |
+| native M plane-layout | 已完成 | 已通过对应短序列和状态回归 | 80×80×600、16,784 步稳定 kernel 约 2.49 s |
+| `__restrict__` time-block 指针 | 已提交 `75fcc67` | 完整 precision suite 通过 | 1,000 步约 1.7%，H kernel 寄存器 39 降到 32，无 spill |
+| 双 GPU x/y 偏振并发 | 已验证 | 输出与单卡顺序逐文件一致 | 两偏振工作流 5.37--5.39 s 降到 3.15--3.23 s，约 1.68 倍 |
+| z 域 halo 分解原型 | 当前分支 `9b90bc8` | 双 A100、4 步、E/H 逐位一致 | 已证明通信方案正确，尚未做生产集成和正式 speedup |
+
+## 已测试但没有纳入正式代码的方案
+
+- 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
+- 固定 80×80×600 特化，和当前版本重叠。
+- 跳过 M 内部 CPML profile 读取，和当前版本重叠。
+- `width=96` time-block，比当前 width=80/depth=32 慢约 7%。
+- 320×2 z-tile shared-memory 方案约慢 16%。
+- detector/restore restrict 低于 0.1%，未计为收益。
+
+这些实验都已撤回，避免把无稳定收益的代码留在正式路径。
+
+## 精度边界和未完成事项
+
+精度比较对象始终是未修改的原始 fdtdx，而不是另一个 CUDA 版本。当前大量
+kernel 级、短序列和 source/detector 测例达到逐位一致。完整 M 长序列在 JAX
+`lax.scan` 参考上仍可能出现最小非规格化数级别的差异，原因与 JAX 执行图的
+浮点舍入有关。因此不能把“所有输入完全 bitwise 对齐”写成已完成结论。
+
+Nsight Compute 硬件计数器在当前集群作业权限下返回 `ERR_NVGPUCTRPERM`。性能
+数字使用 CUDA event 和 `ptxas -v` 资源报告，不能提供受限的 cache hit 或 SM
+throughput 计数器。
+
+下一步是扩大 z 域原型的测例和通信测量，再决定是否集成到生产 CLI。只有在
+通信开销、长序列精度和端到端时间都完成验证后，才会给出多 GPU speedup。
