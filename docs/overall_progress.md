@@ -156,6 +156,12 @@ wall time 约为单 GPU CLI 的 1.05 倍。计算循环已经观察到稳定的�
 输出。E、H、psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、
 `nonzero=0`。这条验证覆盖了多 GPU CLI 到原始 fdtdx 的直接精度链路。
 
+新增 `tests/run_multi_gpu_original_precision.sh`，把多 GPU CLI 直接和未修改
+fdtdx reference 比较，而不是只和单 GPU CUDA 结果比较。默认矩阵包含 2、128、
+1024 步，真实 M source 输入在 octave A100 双卡上三组均通过 E、H、psi_E、
+psi_H 的逐元素比较，四个数组的 `max_abs`、`max_rel` 和 `nonzero` 均为 0。
+较长矩阵可以通过 `MULTI_GPU_STEPS="2 128 1024 16784"` 启用。
+
 source 只在包含 source plane 的 GPU 上分配和复制，另一张 GPU 使用空 source
 指针。CLI 直接复用 `SourceData` 的只读缓冲区，避免额外复制约 2.5 GB 的 host
 source 数组。该改动保持 1,024 步和 16,784 步 bitwise 结果不变。随后移除了
