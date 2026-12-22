@@ -187,6 +187,11 @@ JAX CPU reference 到第 89 步才产生第一个非零差异，CUDA 与 CPU ref
 的 eager reference 和逐步 checkpoint 为准，JAX scan 结果单独记录为后端敏感的
 诊断口径。
 
+`tests/compare_scan_backends.py`（#104）现在可以对同一 metadata 下的 CUDA、JAX
+CPU scan 和 JAX GPU scan trace 做成对比较，并同时报告 trace index、对应更新步、
+分量编号、最大绝对误差和非零差异数。这样后续新增 reference backend 时可以
+复用同一比较器，避免只看汇总误差而遗漏首次分歧位置。
+
 ## 2026-12-22 纯 C++ setup API
 
 `feat#31` 到 `feat#35` 将 case、source、detector、waveform、CPML 和材料
