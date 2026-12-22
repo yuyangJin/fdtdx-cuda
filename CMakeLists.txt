@@ -61,3 +61,6 @@ target_link_libraries(stepper_plane PRIVATE fdtd_cuda_stepper)
 
 add_executable(benchmark_spectrum tests/benchmark_spectrum.cpp)
 target_link_libraries(benchmark_spectrum PRIVATE fdtd_cuda_stepper)
+
+add_executable(spatial_phasor tests/spatial_phasor.cpp)
+target_link_libraries(spatial_phasor PRIVATE fdtd_cuda_stepper)

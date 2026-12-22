@@ -81,3 +81,6 @@ build/benchmark_spectrum: tests/benchmark_spectrum.cpp build/libfdtd_cuda_steppe
 build/on_off_switch: tests/on_off_switch.cpp include/fdtdx_cuda/on_off_switch.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -ffp-contract=off -Iinclude $< -o $@
+
+build/spatial_phasor: tests/spatial_phasor.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@

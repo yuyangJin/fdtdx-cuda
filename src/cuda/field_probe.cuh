@@ -88,6 +88,27 @@ __global__ void gather(const float* e, const float* h, const float* previous,
   }
 }
 
+// One thread owns both parts of one complex sample. All waves observe
+// the same aligned fields. Accumulation stays in chronological order.
+__global__ void accumulate_phasor(const float* samples, size_t count, float2* state,
+                                  const float* phase, const float* omega, int step,
+                                  float weight, bool inverse) {
+  const size_t p = size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+  if (p >= count) return;
+  const unsigned wave = blockIdx.y;
+  float c, s;
+  if (omega) sincosf(phase[step]*omega[wave], &s, &c);
+  else {
+    c = phase[2*step];
+    s = phase[2*step+1];
+  }
+  const float v = samples[p];
+  const float real = (v*c)*weight, imag = (v*s)*weight;
+  float2& dst = state[wave*count+p];
+  dst.x = inverse ? dst.x-real : dst.x+real;
+  dst.y = inverse ? dst.y-imag : dst.y+imag;
+}
+
 // Reproduce the row partition used by XLA GPU tree reductions on A100.
 // Large rows are padded at the end. Prefer a power of two on equal padding.
 inline unsigned row_width(size_t n) {

@@ -257,6 +257,32 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum 
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_stepper_plane.py
 ```
 
+### 观察某个区域内的振幅和相位分布
+
+`initialize_field_phasor` 在三维网格中指定起点和长方体范围。点、线和面
+都可用相应方向长度为 1 的区域表示。选择 Ex、Ey、Ez、Hx、Hy、Hz 中任意
+非空组合。默认将磁场对齐到电场的时刻，并插值到 Ez 的位置。
+
+```cpp
+fdtdx_cuda::FieldProbe box{2,1,3,{5,4,4},0x2a}; // Ey、Hx、Hz
+fdtdx_cuda::PhasorOptions settings;
+if (!solver.initialize_field_phasor(nullptr,box,steps,dt,frequencies,settings,&error) ||
+    !solver.run(0,steps,&error) ||
+    !solver.copy_detector_phasor(phasor,&error)) throw std::runtime_error(error);
+```
+
+每个复数由两个 float 组成，输出按 [频率, 所选分量, x, y, z, 实部或虚部]
+排列。设 F 为频率数、C 为分量数、N 为区域点数，设备累加器与主机结果
+各需 8FCN 字节。设备另用 4CN 字节存一帧，所有频率共用。原始交错场
+可用 `box.exact_interpolation = false` 选择。能量和能流掩码不适用于此接口。
+
+```bash
+source scripts/load_env.sh
+make build/spatial_phasor build/benchmark_spectrum
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_spatial_phasor.py
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum --spatial
+```
+
 ## 构建
 
 ```bash

@@ -30,7 +30,49 @@ static CaseData fixture(GridShape shape) {
   return data;
 }
 
+static void spatial_benchmark() {
+  constexpr int steps = 128;
+  for (int side : {40,80,160}) {
+    const GridShape shape{side,side,17};
+    CudaStepper solver(fixture(shape));
+    const double dt = .99*400e-9/side/(299792458.*std::sqrt(3.));
+    FieldProbe region{0,0,7,{side,side,1}};
+    for (int waves : {1,5,32}) {
+      std::vector<float> omega(waves), result;
+      for (int i=0; i<waves; ++i)
+        omega[i] = 6.283185307179586f*float(299792458./((615.+i)*1.e-9));
+      std::vector<double> wall, gpu;
+      for (int trial=0; trial<=9; ++trial) {
+        std::string error;
+        if (!solver.initialize_field_phasor(nullptr,region,steps,dt,omega,{},&error))
+          throw std::runtime_error(error);
+        const auto start = Clock::now();
+        if (!solver.run(0,steps,&error) || !solver.copy_detector_phasor(result,&error))
+          throw std::runtime_error(error);
+        const auto stop = Clock::now();
+        const double seconds = solver.kernel_seconds(&error);
+        if (seconds<=0 || result.size()!=12*omega.size()*side*side)
+          throw std::runtime_error("invalid spatial phasor output or timing");
+        for (float v : result)
+          if (!std::isfinite(v)) throw std::runtime_error("nonfinite spatial phasor");
+        if (trial) {
+          wall.push_back(std::chrono::duration<double,std::milli>(stop-start).count());
+          gpu.push_back(seconds*1.e3);
+        }
+      }
+      std::sort(wall.begin(),wall.end());
+      std::sort(gpu.begin(),gpu.end());
+      std::cout << "side=" << side << " waves=" << waves << " bytes=" << 4*result.size()
+                << " wall_ms=" << wall[4] << " event_ms=" << gpu[4] << std::endl;
+    }
+  }
+}
+
 int main(int argc, char** argv) {
+  if (argc==2 && std::string(argv[1])=="--spatial") {
+    spatial_benchmark();
+    return 0;
+  }
   const bool deep = argc==2 && std::string(argv[1])=="--deep";
   const bool continuous = argc==2 && std::string(argv[1])=="--continuous";
   const bool window = argc==2 && std::string(argv[1])=="--window";

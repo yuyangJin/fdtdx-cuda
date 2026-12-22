@@ -81,6 +81,8 @@ struct CudaStepper::Impl {
   bool has_source = false;
   bool has_detector = false;
   bool plane_detector = false;
+  std::optional<FieldProbe> phasor_region;
+  size_t phasor_values = 4;
   bool inverse = false;
   float weight = 1.f;
   std::vector<bool> detector_active;
@@ -325,7 +327,7 @@ struct CudaStepper::Impl {
       const bool spectrum = omega && omega->size() > 1;
       const size_t phase_size = size_t(detector.steps) * (spectrum ? 1 : 2);
       if (plane_detector) {
-        if (shape.nx != shape.ny || (shape.nx != 40 && shape.nx != 80 && shape.nx != 160))
+        if (!phasor_region && (shape.nx != shape.ny || (shape.nx != 40 && shape.nx != 80 && shape.nx != 160)))
           return fail(error, "plane detector requires a 40, 80 or 160 square XY plane");
         if (detector.steps <= 0 || detector.steps > std::numeric_limits<int>::max()/2 ||
             !(dt > 0) || omega->empty() || omega->size() > 65535)
@@ -338,8 +340,13 @@ struct CudaStepper::Impl {
         // frequencies to amortize one XY gather (A100 sweep in #86).
         const bool share = (shape.nx == 80 && frequencies >= 64) ||
                            (shape.nx == 160 && frequencies >= 32);
-        if (options.share_spectrum_samples && share &&
-            !cuda_fail(cudaMalloc(&spectrum_samples,2*plane*sizeof(float)),
+        size_t samples = options.share_spectrum_samples && share ? 2*plane : 0;
+        if (phasor_region) {
+          samples = cell_count(phasor_region->extent)*__builtin_popcount(phasor_region->components);
+          phasor_values = 2*samples;
+        }
+        phasor_values *= frequencies;
+        if (samples && !cuda_fail(cudaMalloc(&spectrum_samples,samples*sizeof(float)),
                        "allocate spectrum samples",error)) return false;
         if (spectrum && !allocate_copy(&domega,*omega,"allocate detector frequencies",error))
           return false;
@@ -348,9 +355,9 @@ struct CudaStepper::Impl {
       }
       if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphase), phase_size * sizeof(float)),
                      "allocate detector phase", error) ||
-          !cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphasor), 4 * frequencies * sizeof(float)),
+          !cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphasor), phasor_values * sizeof(float)),
                      "allocate detector phasor", error) ||
-          !cuda_fail(cudaMemsetAsync(dphasor, 0, 4 * frequencies * sizeof(float), stream), "clear detector phasor", error))
+          !cuda_fail(cudaMemsetAsync(dphasor, 0, phasor_values * sizeof(float), stream), "clear detector phasor", error))
         return false;
       if (plane_detector) {
         const int blocks = 1+(detector.steps-1)/256;
@@ -438,9 +445,12 @@ struct CudaStepper::Impl {
   bool setup(std::string* error, const SourceData* source_data,
              const DetectorData* detector_data, double dt = 0,
              const std::vector<float>* omega = nullptr,
-             const PhasorOptions* settings = nullptr) {
+             const PhasorOptions* settings = nullptr, const FieldProbe* region = nullptr) {
     release();
     plane_detector = omega != nullptr;
+    phasor_values = 4;
+    phasor_region.reset();
+    if (region) phasor_region = *region;
     inverse = settings && settings->inverse;
     weight = 1.f;
     detector_active.clear();
@@ -460,7 +470,10 @@ struct CudaStepper::Impl {
     has_detector = detector_data != nullptr;
     if (has_source) source = *source_data;
     if (has_detector) detector = *detector_data;
-    if (!validate_case(error) || !configure_profile()) return false;
+    if (!validate_case(error)) return false;
+    if (region && (!valid_region(*region) || region->components > 63 || region->reduce_volume))
+      return fail(error, "invalid spatial phasor region or component mask");
+    if (!configure_profile()) return false;
     configure_pml();
     if (!cuda_fail(cudaStreamCreate(&stream), "create CUDA stream", error) ||
         !cuda_fail(cudaEventCreate(&event_start), "create start event", error) ||
@@ -536,7 +549,15 @@ struct CudaStepper::Impl {
     std::swap(dH, dHo); std::swap(dpH, dpHo);
     if (has_detector && (detector_active.empty() || detector_active[time_step])) {
       const int z = detector.monitor_z;
-      if (plane_detector) {
+      if (phasor_region) {
+        const size_t count = cell_count(phasor_region->extent);
+        if (!enqueue_sample(*phasor_region,count,spectrum_samples,error)) return false;
+        const size_t values = count*__builtin_popcount(phasor_region->components);
+        const dim3 grid((values+255)/256,frequencies);
+        probe::accumulate_phasor<<<grid,256,0,stream>>>(
+            spectrum_samples,values,reinterpret_cast<float2*>(dphasor),dphase,domega,
+            time_step,weight,inverse);
+      } else if (plane_detector) {
         if (spectrum_samples) {
           sample_spectrum<<<(plane+255)/256,256,0,stream>>>(dE,spectrum_samples,z,shape.nx,shape.nz);
           if (!cuda_fail(cudaGetLastError(), "sample detector plane",error)) return false;
@@ -558,14 +579,18 @@ struct CudaStepper::Impl {
     float* frames;
   };
 
+  bool valid_region(const FieldProbe& region) const {
+    const auto size = region.extent;
+    return region.x >= 0 && region.y >= 0 && region.z >= 0 &&
+           size.nx > 0 && size.ny > 0 && size.nz > 0 &&
+           region.x <= shape.nx-size.nx && region.y <= shape.ny-size.ny &&
+           region.z <= shape.nz-size.nz && region.components && region.components <= 1023;
+  }
+
   bool prepare_samples(const FieldProbe& region, size_t frames, Samples& layout,
                        std::vector<float>& output, std::string* error) {
+    if (!valid_region(region)) return fail(error, "invalid detector bounds or component mask");
     const auto size = region.extent;
-    if (region.x < 0 || region.y < 0 || region.z < 0 ||
-        size.nx <= 0 || size.ny <= 0 || size.nz <= 0 ||
-        region.x > shape.nx-size.nx || region.y > shape.ny-size.ny ||
-        region.z > shape.nz-size.nz || !region.components || region.components > 1023)
-      return fail(error, "invalid detector bounds or component mask");
     const size_t count = cell_count(size);
     const unsigned channels = __builtin_popcount(region.components);
     const size_t stride = region.reduce_volume ? channels : count*channels;
@@ -690,6 +715,12 @@ bool CudaStepper::initialize_phasor(const SourceData* source, const DetectorSpec
   const DetectorData detector{spec.shape,spec.steps,spec.monitor_z,{}};
   return impl_->setup(error,source,&detector,dt,&omega,&settings);
 }
+bool CudaStepper::initialize_field_phasor(const SourceData* source, const FieldProbe& region,
+                                          int steps, double dt, const std::vector<float>& omega,
+                                          const PhasorOptions& settings, std::string* error) {
+  const DetectorData detector{impl_->host.shape,steps,region.z,{}};
+  return impl_->setup(error,source,&detector,dt,&omega,&settings,&region);
+}
 bool CudaStepper::step(int time_step, std::string* error) {
   return impl_->launch_step(time_step, error);
 }
@@ -745,7 +776,7 @@ bool CudaStepper::copy_detector_phasor(std::vector<float>& output,
   if (!impl_->is_initialized) return fail(error, "CUDA stepper is not initialized");
   if (!impl_->has_detector) return fail(error, "no detector was supplied");
   if (!cuda_fail(cudaStreamSynchronize(impl_->stream), "synchronize detector", error)) return false;
-  output.resize(4*impl_->frequencies);
+  output.resize(impl_->phasor_values);
   return cuda_fail(cudaMemcpy(output.data(), impl_->dphasor, output.size() * sizeof(float),
                               cudaMemcpyDeviceToHost), "copy detector phasor", error);
 }
