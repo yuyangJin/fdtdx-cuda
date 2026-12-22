@@ -23,6 +23,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   bool plane_detector = false;
   float dt = 0, omega = 0;
   bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
+  bool adaptive_record_detector = false;
   bool sparse_psi = true, material_first = false;
   bool z_profile = true, z_profile_explicit = false;
   std::string checkpoint_prefix;
@@ -362,6 +363,20 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
         }
   }
   int plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
+  // Large planes are faster when interpolation records are reduced once after
+  // propagation. Keep the explicit fast path for small cases, and cap the
+  // extra history at 1 GiB to avoid surprising memory use.
+  if (fast_detector && !native && plane >= 6400) {
+    const std::uint64_t history_bytes = static_cast<std::uint64_t>(steps) *
+                                        static_cast<std::uint64_t>(plane) * 2u * sizeof(float);
+    if (history_bytes <= (1ull << 30)) {
+      fast_detector = false;
+      record_detector = true;
+      adaptive_record_detector = true;
+    }
+  }
+  if (adaptive_record_detector) std::fprintf(stderr, "detector_mode=adaptive_record\n");
+
   const int source_stride = gaussian ? 1 : plane;
 
   if (!native && gaussian) {

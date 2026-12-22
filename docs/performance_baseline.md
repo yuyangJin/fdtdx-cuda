@@ -1355,3 +1355,15 @@ cache，插值表达式和操作数顺序保持不变。
 7.21、7.05 s。将正式配置改为 512 线程后，16,784 步 source + fast detector
 的三次 kernel 时间为 7.050、7.075、7.050 s，平均约 7.058 s。相对 #94
 同口径约 7.205 s，提升约 **2.1%**。该结果只计 CUDA event kernel 时间。
+
+## #101 · 大平面 detector 自动选择批量历史模式
+
+此前 `--fast-detector` 每个时间步都启动插值和有序归约。完整 M 输入上，
+这条路径 kernel 约 7.06 s、wall time 约 9.93 s。`--record-detector` 将每步
+插值结果保存到 GPU 历史，在结束时一次性回传并由 CPU 按原始顺序归约，kernel
+约 4.50 s、CPU 归约约 0.35 s、wall time 约 8.08 s。
+
+#101 在用户仍指定 `--fast-detector` 时，对非 native 且面积至少 6400 点的
+平面自动选择 record 路径，历史缓冲不超过 1 GiB 才启用。M 输入实测三次
+wall time 为 8.34、8.08、8.06 s，平均约 8.16 s，相对原 fast 路径约 1.22×。
+小平面仍使用原 fast 路径，避免额外历史显存。

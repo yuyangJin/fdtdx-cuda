@@ -1112,3 +1112,11 @@ A100 上的 detector precision suite 全部通过，随机 CPML、source 和退�
 最终有序 float32 累加。A100 上 `tests/run_detector_precision.sh` 通过，随机
 CPML、source 和退化网格均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、
 `nonzero=0`。
+
+## #101 · 自适应 detector 历史模式精度回归
+
+自动模式只改变 detector 的采样时机，不改变插值和归约顺序。小网格
+`tests/run_detector_precision.sh` 全部通过。完整 M 输入 257 步中，默认
+serial detector 与 `--fast-detector` 自动 record 路径的状态文件和 phasor
+文件均逐字节相同。结果为 `array_equal=True`、`max_abs=0`、`max_rel=0`、
+`nonzero=0`。
