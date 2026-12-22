@@ -1105,3 +1105,10 @@ phasor 文件均 `cmp` 逐字节相同。reference 仍是未修改 fdtdx 0.6.2�
 `__ldg` 只改变 detector 全局内存的缓存策略，不改变插值公式和累加顺序。
 A100 上的 detector precision suite 全部通过，随机 CPML、source 和退化网格
 结果均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。
+
+## #96 · detector 线程块大小回归
+
+将 detector 插值线程块从 256 调整到 512，只改变线程调度，不改变每点插值和
+最终有序 float32 累加。A100 上 `tests/run_detector_precision.sh` 通过，随机
+CPML、source 和退化网格均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、
+`nonzero=0`。

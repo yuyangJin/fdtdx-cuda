@@ -485,7 +485,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   } else if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
   float* d_omega = nullptr;
   const size_t phasor_size = spectrum ? bic::output_floats : 4;
-  int detector_blocks = (plane + 255) / 256;
+  constexpr int detector_threads = 512;
+  int detector_blocks = (plane + detector_threads - 1) / detector_threads;
   const bool batch_spectrum = spectrum && !uniform && planes && !scalar_spectrum;
   if (batch_spectrum) {
     CUDA_OK(alloc(&drecord,2ull*plane*depth*nf));
@@ -768,12 +769,12 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       } else if (fast_detector) {
         // Interpolate all plane points in parallel. The final one-thread sum
         // reads q0 in the original order and preserves float32 rounding.
-        phasor_record_kernel<<<detector_blocks,256,0,stream>>>(
+        phasor_record_kernel<<<detector_blocks,detector_threads,0,stream>>>(
             dE,drecord,monitor_z,nx,ny,nz,0);
         phasor_finalize_records_kernel<<<1,1,0,stream>>>(
             drecord,dphasor,dphase,it,plane);
       } else if (record_detector) {
-        phasor_record_kernel<<<detector_blocks,256,0,stream>>>(dE,drecord,monitor_z,nx,ny,nz,it);
+        phasor_record_kernel<<<detector_blocks,detector_threads,0,stream>>>(dE,drecord,monitor_z,nx,ny,nz,it);
       } else phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       CUDA_OK(cudaGetLastError());
     }
