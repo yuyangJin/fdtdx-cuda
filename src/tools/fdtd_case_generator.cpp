@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!detector_output.empty() &&
-      (detector_steps <= 0 || monitor_z < 0 || monitor_z + 1 >= nz)) {
+      (detector_steps <= 0 || monitor_z < 0 || monitor_z >= nz)) {
     std::cerr << "detector requires positive steps and an interior z plane\n";
     return 1;
   }

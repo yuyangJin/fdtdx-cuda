@@ -267,6 +267,14 @@ __global__ void update_h_lossless_kernel(const float* E, const float* psi, const
   if(src!=nullptr&&k==src_z){H_out[q]+=src[(time_step*3+0)*plane+i*ny+j];H_out[N+q]+=src[(time_step*3+1)*plane+i*ny+j];H_out[2*N+q]+=src[(time_step*3+2)*plane+i*ny+j];}
 }
 
+// Yee interpolation onto Ez. x/y wrap, while z has a zero ghost plane.
+__device__ __forceinline__ float detector_sample(const float* field, int q, int prev,
+                                                  int k, int nz) {
+  const bool inside = k + 1 < nz;
+  return (field[q] + field[prev] + (inside ? field[q+1] : 0.0f)
+          + (inside ? field[prev+1] : 0.0f)) * 0.25f;
+}
+
 __global__ void phasor_kernel(const float* E, float* phasor, const float* phase,
                               int monitor_z, int nx, int ny, int nz, int time_step) {
   if (blockIdx.x != 0 || threadIdx.x != 0) return;
@@ -276,9 +284,8 @@ __global__ void phasor_kernel(const float* E, float* phasor, const float* phase,
     int im = i == 0 ? nx-1 : i-1, jm = j == 0 ? ny-1 : j-1;
     int qim = (im*ny+j)*nz + monitor_z;
     int qjm = (i*ny+jm)*nz + monitor_z;
-    int qz = monitor_z+1 < nz ? q+nz : q;
-    sx += (E[q] + E[qim] + E[qz] + E[qim+nz]) * 0.25f;
-    sy += (E[nx*ny*nz+q] + E[nx*ny*nz+qjm] + E[nx*ny*nz+qz] + E[nx*ny*nz+qjm+nz]) * 0.25f;
+    sx += detector_sample(E, q, qim, monitor_z, nz);
+    sy += detector_sample(E + nx*ny*nz, q, qjm, monitor_z, nz);
   }
   float scale = 1.0f / (float)(nx*ny);
   float c = phase[2*time_step], s = phase[2*time_step+1];
@@ -298,11 +305,8 @@ __global__ void phasor_partial_kernel(const float* E, float* partial, const floa
     int q = (i * ny + j) * nz + monitor_z;
     int qim = (im * ny + j) * nz + monitor_z;
     int qjm = (i * ny + jm) * nz + monitor_z;
-    // Match the serial detector's bilinear interpolation.  q+nz is the
-    // neighboring x cell in the component-major, z-contiguous layout.
-    int qz = monitor_z + 1 < nz ? q + nz : q;
-    x = (double)((E[q] + E[qim] + E[qz] + E[qim + nz]) * 0.25f);
-    y = (double)((E[plane * nz + q] + E[plane * nz + qjm] + E[plane * nz + qz] + E[plane * nz + qjm + nz]) * 0.25f);
+    x = detector_sample(E, q, qim, monitor_z, nz);
+    y = detector_sample(E + nx*ny*nz, q, qjm, monitor_z, nz);
   }
   sm[threadIdx.x] = x; sm[blockDim.x + threadIdx.x] = y;
   __syncthreads();
@@ -346,11 +350,10 @@ __global__ void phasor_record_kernel(const float* E, float* records,
   int im = i == 0 ? nx - 1 : i - 1, jm = j == 0 ? ny - 1 : j - 1;
   int qim = (im * ny + j) * nz + monitor_z;
   int qjm = (i * ny + jm) * nz + monitor_z;
-  int qx = monitor_z + 1 < nz ? q + nz : q;
   size_t base = ((size_t)time_step * plane + q0) * 2;
-  records[base + 0] = (E[q] + E[qim] + E[qx] + E[qim + nz]) * 0.25f;
-  records[base + 1] = (E[nx * ny * nz + q] + E[nx * ny * nz + qjm] +
-                       E[nx * ny * nz + qx] + E[nx * ny * nz + qjm + nz]) * 0.25f;
+  records[base] = detector_sample(E, q, qim, monitor_z, nz);
+  records[base + 1] = detector_sample(E + nx*ny*nz, q, qjm, monitor_z, nz);
+
 }
 
 // Optional precision diagnostic.  One thread copies the state of one cell

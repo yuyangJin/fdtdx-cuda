@@ -112,7 +112,7 @@ bool generate_source(const SourceSpec& spec, SourceData& output,
 bool generate_detector(const DetectorSpec& spec, DetectorData& output,
                        std::string* error) {
   if (cell_count(spec.shape) == 0 || spec.steps <= 0 || spec.monitor_z < 0 ||
-      spec.monitor_z + 1 >= spec.shape.nz) {
+      spec.monitor_z >= spec.shape.nz) {
     return fail(error, "invalid detector specification");
   }
   DetectorData candidate;
@@ -249,7 +249,7 @@ bool read_detector_file(const std::string& path, DetectorData& output,
   input.read(reinterpret_cast<char*>(&candidate.steps), sizeof(candidate.steps));
   input.read(reinterpret_cast<char*>(&candidate.monitor_z), sizeof(candidate.monitor_z));
   if (!input || candidate.steps < 0 || candidate.monitor_z < 0 ||
-      candidate.monitor_z + 1 >= candidate.shape.nz) {
+      candidate.monitor_z >= candidate.shape.nz) {
     return fail(error, "invalid detector metadata");
   }
   const std::uint64_t count = static_cast<std::uint64_t>(candidate.steps) * 2u;
@@ -293,7 +293,7 @@ bool write_detector_file(const std::string& path, const GridShape& shape,
                          const std::vector<float>& phase,
                          std::string* error) {
   if (cell_count(shape) == 0 || steps <= 0 || monitor_z < 0 ||
-      monitor_z + 1 >= shape.nz || phase.size() != static_cast<std::size_t>(steps) * 2) {
+      monitor_z >= shape.nz || phase.size() != static_cast<std::size_t>(steps) * 2) {
     return fail(error, "invalid detector metadata or phase array sizes");
   }
   std::ofstream output(path, std::ios::binary);

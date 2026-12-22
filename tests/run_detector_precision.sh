@@ -31,4 +31,5 @@ cmp "${tmp}/case.bin" "${tmp}/roundtrip.bin"
   --serial "${tmp}/serial.bin" --fast "${tmp}/fast.bin"
 "${PY}" "${ROOT}/tests/verify_detector_paths.py" \
   --serial "${tmp}/serial.bin" --fast "${tmp}/record.bin"
+"${PY}" "${ROOT}/tests/check_detector_z.py"
 echo "detector_precision_passed=true"
