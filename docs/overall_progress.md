@@ -115,6 +115,21 @@ stack frame 为 0，spill stores 和 spill loads 均为 0。pack kernel 使用 8
 寄存器，unpack kernel 使用 10 个寄存器。当前性能瓶颈更接近通信和同步，而不是
 寄存器溢出。
 
+### plane-major source halo
+
+新增 plane-major global-q kernel。局部字段按 `[z][x,y][component]` 存放，halo
+平面可以直接做一次 peer copy，不需要 component-major pack/unpack。真实 M 输入
+在 A100 上的结果如下。
+
+| 步数 | component-major async | plane-major sync | plane-major async | 精度 |
+|---:|---:|---:|---:|---|
+| 128 | 250.822 ms | 283.469 ms | 281.124 ms | E/H bitwise passed |
+| 1,024 | 967.327 ms | 975.833 ms | 910.871 ms | E/H bitwise passed |
+| 16,784 | 13,111.237 ms | 12,341.323 ms | 11,297.203 ms | E/H bitwise passed |
+
+plane-major async 在完整 M 长序列上约比 component-major async 快 1.16 倍。
+该结果仍属于多 GPU 原型，尚未接入生产 CLI。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
