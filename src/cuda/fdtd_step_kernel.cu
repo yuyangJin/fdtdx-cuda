@@ -419,8 +419,8 @@ int main(int argc, char** argv) {
   auto launch_e = [&](cudaStream_t s, float* h_in, float* pe_in, float* e_in,
                       float* e_out, float* pe_out, int time_step) -> cudaError_t {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (in_place) update_e_kernel<true, true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,nullptr,db,da,dik,nullptr,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
-    else if (native) update_e_kernel<true, true, false, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (in_place) update_e_kernel<true, true, true, ProfileStorage::GlobalCPML><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,nullptr,db,da,dik,nullptr,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (native) update_e_kernel<true, true, false, ProfileStorage::GlobalCPML><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
@@ -429,8 +429,8 @@ int main(int argc, char** argv) {
   auto launch_h = [&](cudaStream_t s, float* e_in, float* ph_in, float* h_in,
                       float* h_out, float* ph_out, int time_step) -> cudaError_t {
     if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,s>>>(e_in,ph_in,db,da,dik,h_in,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (in_place) update_h_kernel<true, true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,nullptr,db,da,dik,nullptr,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
-    else if (native) update_h_kernel<true, true, false, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else if (in_place) update_h_kernel<true, true, true, ProfileStorage::GlobalCPML><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,nullptr,db,da,dik,nullptr,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else if (native) update_h_kernel<true, true, false, ProfileStorage::GlobalCPML><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else if (sparse_psi) update_h_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);

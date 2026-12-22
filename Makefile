@@ -47,3 +47,6 @@ clean:
 
 build/plane_samples: tests/plane_samples.cu src/cuda/gaussian_plane.cuh build/.cuda_arch_$(CUDA_ARCH)
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda $< -o $@
+
+build/stepper_isolation: tests/stepper_isolation.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@

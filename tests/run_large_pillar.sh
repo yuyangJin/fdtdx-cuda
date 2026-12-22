@@ -16,7 +16,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 args=()
 if [[ $steps != 33568 ]]; then args+=(--steps "$steps"); fi
-time build/fdtd_step_kernel --pillar-l "$tmp/state" "$pol" "${args[@]}"
+time "${FDTD_BUILD_DIR:-build}/fdtd_step_kernel" --pillar-l "$tmp/state" "$pol" "${args[@]}"
 [[ $(stat -c %s "$tmp/state") == 2211840012 && $(stat -c %s "$ref") == 2211840028 ]]
 cmp -n 2211840012 "$tmp/state" "$ref"
 echo "state_bitwise_equal=true"

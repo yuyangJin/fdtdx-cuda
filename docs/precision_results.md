@@ -389,3 +389,35 @@ z=874，探测器 z=382。x 偏振第 4096 步原版参考由作业 334050 使�
 nvcc -O3 --fmad=false -arch=sm_80 增量构建 4.932 s。4096 步 CUDA
 完整程序 10.065 s，GPU event 8.232 s，状态回传 0.263 s、写入 1.235 s。
 参考与 CUDA 分属两个作业，此处不据此计算正式加速比。复测命令见 README。
+
+## #55 同一 GPU 上两个 C++ 仿真实例互相覆盖系数
+
+CudaStepper 的材料表和吸收层系数原先放在模块共享的常量内存。
+先初始化 A，再初始化 B，会让 A 读到 B 的材料或边界。改为每个实例持有
+独立的深度系数数组与材料表。CUDA Graph 捕获这些独立的地址。
+仅在各项简化条件通过检查后，才省去全网格的单位系数和零电导率数组。
+命令行的原生网格仍按 #52 读取系数，通用文件路径保留原实现。
+
+作业 334066 在 A100 PCIe 40GB 上用 9×8×11 随机场和非零吸收层历史量
+复现故障。种子 55，每组 3 步。变更第 4 至 6 层的逆介电常数或前两层的
+历史量衰减系数，交换初始化顺序，并分别使用普通流、CUDA Graph。
+8 组中每组第一个对象均出错。改变材料时，电场和磁场分别有 1440 和
+1656 个数不同，最大绝对误差分别为 0.132491276 和 0.345056623。
+改变边界时，两组历史量各有 288 个数不同。
+
+修复后作业 334067 和 334069 分别测试 9×8×11 和 9×8×1200，
+16 组共 32 份状态全部逐字节相同。E、H、ψ_E、ψ_H 各自 array_equal=True，
+最大绝对误差、最大相对误差和非零差异数均为 0。短序列参考由
+generate_original_fdtdx_case.py 调用未修改的 fdtdx curl_E、curl_H 并按
+材料更新式组合产生，属于代码区域验证。非分层随机系数另以 4 步验证普通
+执行与 Graph 回退。该修复不主张加速比。节点本地 make 构建 7.114 s，
+另用 CMake 构建 8.270 s，nvcc 12.4，sm_80，--fmad=false。
+
+```bash
+source scripts/load_env.sh
+cmake -S . -B build-a100 -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-a100 -j2
+for nz in 11 1200; do
+  FDTD_BUILD_DIR=build-a100 ISOLATION_NZ=$nz srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_stepper_isolation.sh
+done
+```

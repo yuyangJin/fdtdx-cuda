@@ -40,3 +40,6 @@ add_executable(fdtd_case_generator src/tools/fdtd_case_generator.cpp)
 target_include_directories(fdtd_case_generator PRIVATE include)
 target_link_libraries(fdtd_case_generator PRIVATE fdtd_case_io fdtd_coefficients)
 target_compile_options(fdtd_case_generator PRIVATE -O3)
+
+add_executable(stepper_isolation tests/stepper_isolation.cpp)
+target_link_libraries(stepper_isolation PRIVATE fdtd_cuda_stepper)

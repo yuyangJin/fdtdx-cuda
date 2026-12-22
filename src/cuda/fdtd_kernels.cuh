@@ -29,19 +29,25 @@ __device__ __forceinline__ int idx3(int i, int j, int k, int nx, int ny, int nz)
 __device__ __forceinline__ int prev_periodic(int x, int n) { return x == 0 ? n - 1 : x - 1; }
 __device__ __forceinline__ int next_periodic(int x, int n) { return x + 1 == n ? 0 : x + 1; }
 
-template <bool UseZProfile>
+// A CLI run can share constants. Library objects can coexist on one GPU,
+// including while their captured graphs are replayed.
+enum class ProfileStorage { Constant, GlobalCPML, PerInstance };
+
+template <bool UseZProfile, ProfileStorage Storage>
 __device__ __forceinline__ float read_a_profile(const float* a, int component, int q, int k, int n, int nz) {
   if constexpr (UseZProfile) {
     if (component == 0 || component == 1 || component == 3 || component == 4) return 0.0f;
+    if constexpr (Storage != ProfileStorage::Constant) return a[component * nz + k];
     return c_a_profile[component * nz + k];
   }
   return a[component * n + q];
 }
 
-template <bool UseZProfile>
+template <bool UseZProfile, ProfileStorage Storage>
 __device__ __forceinline__ float read_b_profile(const float* b, int component, int q, int k, int n, int nz) {
   if constexpr (UseZProfile) {
     if (component == 0 || component == 1 || component == 3 || component == 4) return 1.0f;
+    if constexpr (Storage != ProfileStorage::Constant) return b[component * nz + k];
     return c_b_profile[component * nz + k];
   }
   return b[component * n + q];
@@ -71,14 +77,15 @@ __device__ __forceinline__ float read_inv_mu_profile(const float* inv_mu, int q)
   return inv_mu[q];
 }
 
-template <bool UseZProfile>
+template <bool UseZProfile, ProfileStorage Storage>
 __device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, const unsigned char* material_id,
                                                       int component, int q, int n) {
+  if constexpr (UseZProfile && Storage == ProfileStorage::PerInstance) return inv_eps[material_id[q]];
   if constexpr (UseZProfile) return c_inv_eps_values[material_id[q]];
   return inv_eps[component * n + q];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, bool GlobalProfile = false>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
                                 const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
@@ -114,21 +121,21 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   if constexpr (SparsePsi) {
     // With zero initial memory, only the two z differences can drive psi.
     // Both ping-pong buffers are cleared before the first launch.
-    const float az = GlobalProfile ? a[2 * nz + k] : c_a_profile[2 * nz + k];
+    const float az = Storage != ProfileStorage::Constant ? a[2 * nz + k] : c_a_profile[2 * nz + k];
     if (az != 0.0f) {
-      const float bz = GlobalProfile ? b[2 * nz + k] : c_b_profile[2 * nz + k];
+      const float bz = Storage != ProfileStorage::Constant ? b[2 * nz + k] : c_b_profile[2 * nz + k];
       p1 = bz * psi[N + q] + az * dzHy;
       p2 = bz * psi[2*N + q] + az * dzHx;
       psi_out[N + q] = p1;
       psi_out[2*N + q] = p2;
     }
   } else {
-    p0 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHz;
-    p1 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[N + q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHy;
-    p2 = read_b_profile<UseZProfile>(b, 2, q, k, n, nz) * psi[2*N + q] + read_a_profile<UseZProfile>(a, 2, q, k, n, nz) * dzHx;
-    p3 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[3*N + q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHz;
-    p4 = read_b_profile<UseZProfile>(b, 0, q, k, n, nz) * psi[4*N + q] + read_a_profile<UseZProfile>(a, 0, q, k, n, nz) * dxHy;
-    p5 = read_b_profile<UseZProfile>(b, 1, q, k, n, nz) * psi[5*N + q] + read_a_profile<UseZProfile>(a, 1, q, k, n, nz) * dyHx;
+    p0 = read_b_profile<UseZProfile, Storage>(b, 1, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile, Storage>(a, 1, q, k, n, nz) * dyHz;
+    p1 = read_b_profile<UseZProfile, Storage>(b, 2, q, k, n, nz) * psi[N + q] + read_a_profile<UseZProfile, Storage>(a, 2, q, k, n, nz) * dzHy;
+    p2 = read_b_profile<UseZProfile, Storage>(b, 2, q, k, n, nz) * psi[2*N + q] + read_a_profile<UseZProfile, Storage>(a, 2, q, k, n, nz) * dzHx;
+    p3 = read_b_profile<UseZProfile, Storage>(b, 0, q, k, n, nz) * psi[3*N + q] + read_a_profile<UseZProfile, Storage>(a, 0, q, k, n, nz) * dxHz;
+    p4 = read_b_profile<UseZProfile, Storage>(b, 0, q, k, n, nz) * psi[4*N + q] + read_a_profile<UseZProfile, Storage>(a, 0, q, k, n, nz) * dxHy;
+    p5 = read_b_profile<UseZProfile, Storage>(b, 1, q, k, n, nz) * psi[5*N + q] + read_a_profile<UseZProfile, Storage>(a, 1, q, k, n, nz) * dyHx;
     psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
     psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
   }
@@ -140,21 +147,21 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   auto increment = [=](float curl, float eps_inv) {
     return material_first ? (c * eps_inv) * curl : (c * curl) * eps_inv;
   };
-  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 0, q, n);
+  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 0, q, n);
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + increment(cx, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + (plane == 1 ? 0 : i*ny+j)];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 1, q, n);
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 1, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[N+q] + increment(cy, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + (plane == 1 ? 0 : i*ny+j)];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile>(inv_eps, material_id, 2, q, n);
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 2, q, n);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[2*N+q] + increment(cz, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, bool GlobalProfile = false>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
 __global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H_in,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
@@ -190,21 +197,21 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   if constexpr (SparsePsi) {
     // With zero initial memory, only the two z differences can drive psi.
     // Both ping-pong buffers are cleared before the first launch.
-    const float az = GlobalProfile ? a[5 * nz + k] : c_a_profile[5 * nz + k];
+    const float az = Storage != ProfileStorage::Constant ? a[5 * nz + k] : c_a_profile[5 * nz + k];
     if (az != 0.0f) {
-      const float bz = GlobalProfile ? b[5 * nz + k] : c_b_profile[5 * nz + k];
+      const float bz = Storage != ProfileStorage::Constant ? b[5 * nz + k] : c_b_profile[5 * nz + k];
       p1 = bz * psi[N + q] + az * dzEy;
       p2 = bz * psi[2*N + q] + az * dzEx;
       psi_out[N + q] = p1;
       psi_out[2*N + q] = p2;
     }
   } else {
-    p0 = read_b_profile<UseZProfile>(b, 4, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile>(a, 4, q, k, n, nz) * dyEz;
-    p1 = read_b_profile<UseZProfile>(b, 5, q, k, n, nz) * psi[N+q] + read_a_profile<UseZProfile>(a, 5, q, k, n, nz) * dzEy;
-    p2 = read_b_profile<UseZProfile>(b, 5, q, k, n, nz) * psi[2*N+q] + read_a_profile<UseZProfile>(a, 5, q, k, n, nz) * dzEx;
-    p3 = read_b_profile<UseZProfile>(b, 3, q, k, n, nz) * psi[3*N+q] + read_a_profile<UseZProfile>(a, 3, q, k, n, nz) * dxEz;
-    p4 = read_b_profile<UseZProfile>(b, 3, q, k, n, nz) * psi[4*N+q] + read_a_profile<UseZProfile>(a, 3, q, k, n, nz) * dxEy;
-    p5 = read_b_profile<UseZProfile>(b, 4, q, k, n, nz) * psi[5*N+q] + read_a_profile<UseZProfile>(a, 4, q, k, n, nz) * dyEx;
+    p0 = read_b_profile<UseZProfile, Storage>(b, 4, q, k, n, nz) * psi[q] + read_a_profile<UseZProfile, Storage>(a, 4, q, k, n, nz) * dyEz;
+    p1 = read_b_profile<UseZProfile, Storage>(b, 5, q, k, n, nz) * psi[N+q] + read_a_profile<UseZProfile, Storage>(a, 5, q, k, n, nz) * dzEy;
+    p2 = read_b_profile<UseZProfile, Storage>(b, 5, q, k, n, nz) * psi[2*N+q] + read_a_profile<UseZProfile, Storage>(a, 5, q, k, n, nz) * dzEx;
+    p3 = read_b_profile<UseZProfile, Storage>(b, 3, q, k, n, nz) * psi[3*N+q] + read_a_profile<UseZProfile, Storage>(a, 3, q, k, n, nz) * dxEz;
+    p4 = read_b_profile<UseZProfile, Storage>(b, 3, q, k, n, nz) * psi[4*N+q] + read_a_profile<UseZProfile, Storage>(a, 3, q, k, n, nz) * dxEy;
+    p5 = read_b_profile<UseZProfile, Storage>(b, 4, q, k, n, nz) * psi[5*N+q] + read_a_profile<UseZProfile, Storage>(a, 4, q, k, n, nz) * dyEx;
     psi_out[q]=p0; psi_out[N+q]=p1; psi_out[2*N+q]=p2;
     psi_out[3*N+q]=p3; psi_out[4*N+q]=p4; psi_out[5*N+q]=p5;
   }

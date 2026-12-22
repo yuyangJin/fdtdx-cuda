@@ -65,7 +65,7 @@ struct CudaStepper::Impl {
   std::vector<float> a_profile;
   std::vector<float> b_profile;
   std::vector<unsigned char> material_ids;
-  float material_values[256]{};
+  std::vector<float> material_values;
 
   float* dE = nullptr;
   float* dH = nullptr;
@@ -151,17 +151,11 @@ struct CudaStepper::Impl {
       return fail(error, "threads_per_block must be a power of two in [1, 1024]");
     }
     blocks = (n + threads - 1) / threads;
-    if (options.enable_z_profile && shape.nz > MAX_PROFILE_Z) {
-      // The profile is an optimization.  A case larger than constant memory
-      // remains fully supported by the general kernel.
-      use_z_profile = false;
-    } else {
-      use_z_profile = options.enable_z_profile;
-    }
+    use_z_profile = options.enable_z_profile;
     return true;
   }
 
-  bool configure_profile(std::string* error) {
+  bool configure_profile() {
     if (!use_z_profile) return true;
     a_profile.assign(6 * shape.nz, 0.0f);
     b_profile.assign(6 * shape.nz, 0.0f);
@@ -198,6 +192,7 @@ struct CudaStepper::Impl {
     for (float value : host.sigma_e) if (value != 0.0f) simple = false;
     for (float value : host.sigma_h) if (value != 0.0f) simple = false;
     material_ids.resize(n);
+    material_values.clear();
     int material_count = 0;
     for (int q = 0; q < n; ++q) {
       const float value = host.inv_eps[q];
@@ -208,7 +203,8 @@ struct CudaStepper::Impl {
       if (id < 0) {
         if (material_count >= 256) { simple = false; break; }
         id = material_count;
-        material_values[material_count++] = value;
+        material_values.push_back(value);
+        ++material_count;
       }
       material_ids[q] = static_cast<unsigned char>(id);
       if (host.inv_eps[n + q] != value || host.inv_eps[2 * n + q] != value) simple = false;
@@ -218,15 +214,6 @@ struct CudaStepper::Impl {
       material_ids.clear();
       return true;
     }
-    if (!cuda_fail(cudaMemcpyToSymbol(c_a_profile, a_profile.data(),
-                                      a_profile.size() * sizeof(float)),
-                   "copy a profile", error) ||
-        !cuda_fail(cudaMemcpyToSymbol(c_b_profile, b_profile.data(),
-                                      b_profile.size() * sizeof(float)),
-                   "copy b profile", error) ||
-        !cuda_fail(cudaMemcpyToSymbol(c_inv_eps_values, material_values,
-                                      256 * sizeof(float)),
-                   "copy material profile", error)) return false;
     return true;
   }
 
@@ -316,7 +303,7 @@ struct CudaStepper::Impl {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_e : nullptr;
     if (use_z_profile) {
-      update_e_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_e_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
           h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else {
@@ -332,7 +319,7 @@ struct CudaStepper::Impl {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_h : nullptr;
     if (use_z_profile) {
-      update_h_kernel<true><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_h_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
           e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else {
@@ -386,7 +373,7 @@ struct CudaStepper::Impl {
     has_detector = detector_data != nullptr;
     if (has_source) source = *source_data;
     if (has_detector) detector = *detector_data;
-    if (!validate_case(error) || !configure_profile(error)) return false;
+    if (!validate_case(error) || !configure_profile()) return false;
     configure_pml();
     if (!cuda_fail(cudaStreamCreate(&stream), "create CUDA stream", error) ||
         !cuda_fail(cudaEventCreate(&event_start), "create start event", error) ||
@@ -395,13 +382,13 @@ struct CudaStepper::Impl {
         !allocate_copy(&dH, host.H, "allocate H", error) ||
         !allocate_copy(&dpE, host.psi_E, "allocate psi_E", error) ||
         !allocate_copy(&dpH, host.psi_H, "allocate psi_H", error) ||
-        !allocate_copy(&da, host.a, "allocate a", error) ||
-        !allocate_copy(&db, host.b, "allocate b", error) ||
-        !allocate_copy(&dik, host.invk, "allocate invk", error) ||
-        !allocate_copy(&die, host.inv_eps, "allocate inv_eps", error) ||
-        !allocate_copy(&dim, host.inv_mu, "allocate inv_mu", error) ||
-        !allocate_copy(&dse, host.sigma_e, "allocate sigma_e", error) ||
-        !allocate_copy(&dsh, host.sigma_h, "allocate sigma_h", error) ||
+        !allocate_copy(&da, use_z_profile ? a_profile : host.a, "allocate a", error) ||
+        !allocate_copy(&db, use_z_profile ? b_profile : host.b, "allocate b", error) ||
+        (!use_z_profile && !allocate_copy(&dik, host.invk, "allocate invk", error)) ||
+        !allocate_copy(&die, use_z_profile ? material_values : host.inv_eps, "allocate inv_eps", error) ||
+        (!use_z_profile && !allocate_copy(&dim, host.inv_mu, "allocate inv_mu", error)) ||
+        (!use_z_profile && !allocate_copy(&dse, host.sigma_e, "allocate sigma_e", error)) ||
+        (!use_z_profile && !allocate_copy(&dsh, host.sigma_h, "allocate sigma_h", error)) ||
         !allocate_copy(&dEo, host.E, "allocate E output", error) ||
         !allocate_copy(&dHo, host.H, "allocate H output", error) ||
         !allocate_copy(&dpEo, host.psi_E, "allocate psi_E output", error) ||
