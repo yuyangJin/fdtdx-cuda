@@ -1,0 +1,42 @@
+#include "fdtdx_cuda/cuda_stepper.hpp"
+#include <fstream>
+#include <iostream>
+#include <utility>
+
+using namespace fdtdx_cuda;
+
+int main(int argc, char** argv) {
+  if (argc != 7) return 2;
+  CaseData data;
+  SourceData src;
+  std::string error;
+  if (!read_case_file(argv[1],data,&error) || !read_source_file(argv[2],src,&error)) {
+    std::cerr << error << '\n';
+    return 1;
+  }
+  const auto shape = data.shape;
+  const int z = std::stoi(argv[4]);
+  const float dt = std::stof(argv[5]), omega = std::stof(argv[6]);
+  CudaStepper solver(std::move(data));
+  DetectorSpec spec{shape,src.steps,z};
+  if (solver.initialize_plane_detector(nullptr,spec,0,omega) ||
+      solver.initialize_plane_detector(nullptr,spec,dt,-1) || solver.initialized()) return 1;
+  if (!solver.initialize_plane_detector(&src,spec,dt,omega,&error)) {
+    std::cerr << error << '\n';
+    return 1;
+  }
+  FieldProbe probe{0,0,z,{shape.nx,shape.ny,1},3};
+  probe.reduce_volume = true;
+  std::ofstream out(argv[3],std::ios::binary);
+  std::vector<float> samples, phasor;
+  for (int end : {1,3,src.steps}) {
+    if (!solver.run_sampled(probe,{end},samples,&error) ||
+        !solver.copy_detector_phasor(phasor,&error)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    out.write(reinterpret_cast<const char*>(phasor.data()),phasor.size()*sizeof(float));
+  }
+  out.close();
+  return !out || solver.step(src.steps);
+}

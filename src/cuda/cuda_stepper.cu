@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -61,6 +62,7 @@ struct CudaStepper::Impl {
   bool use_z_profile = false;
   bool has_source = false;
   bool has_detector = false;
+  bool plane_detector = false;
   bool is_initialized = false;
   int step_index = 0;
   std::vector<float> a_profile;
@@ -270,7 +272,7 @@ struct CudaStepper::Impl {
     return true;
   }
 
-  bool setup_auxiliary(std::string* error) {
+  bool setup_auxiliary(float dt, float omega, std::string* error) {
     if (has_source) {
       if (source.shape.nx != shape.nx || source.shape.ny != shape.ny ||
           source.shape.nz != shape.nz || source.steps < 0 || source.source_z < 0 ||
@@ -292,14 +294,29 @@ struct CudaStepper::Impl {
           detector.shape.nz != shape.nz || detector.steps < 0 || detector.monitor_z < 0 ||
           detector.monitor_z >= shape.nz) return fail(error, "detector shape or monitor_z is invalid");
       const std::size_t phase_size = static_cast<std::size_t>(detector.steps) * 2;
-      if (!check_vector_size(detector.phase, phase_size, "detector phase", error)) return false;
+      if (plane_detector) {
+        if (shape.nx != shape.ny || (shape.nx != 40 && shape.nx != 80 && shape.nx != 160))
+          return fail(error, "plane detector requires a 40, 80 or 160 square XY plane");
+        if (detector.steps <= 0 || detector.steps > std::numeric_limits<int>::max()/2 ||
+            !(dt > 0 && omega > 0) ||
+            !std::isfinite(dt*float(detector.steps)*omega))
+          return fail(error, "invalid pulse detector clock");
+      } else if (!check_vector_size(detector.phase, phase_size, "detector phase", error)) {
+        return false;
+      }
       if (!cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphase), phase_size * sizeof(float)),
                      "allocate detector phase", error) ||
-          !cuda_fail(cudaMemcpy(dphase, detector.phase.data(), phase_size * sizeof(float),
-                                cudaMemcpyHostToDevice), "copy detector phase", error) ||
           !cuda_fail(cudaMalloc(reinterpret_cast<void**>(&dphasor), 4 * sizeof(float)),
                      "allocate detector phasor", error) ||
-          !cuda_fail(cudaMemset(dphasor, 0, 4 * sizeof(float)), "clear detector phasor", error)) return false;
+          !cuda_fail(cudaMemsetAsync(dphasor, 0, 4 * sizeof(float), stream), "clear detector phasor", error))
+        return false;
+      if (plane_detector) {
+        detector_clock<<<1+(detector.steps-1)/256,256,0,stream>>>(dphase,detector.steps,dt,omega);
+        if (!cuda_fail(cudaGetLastError(), "launch detector clock", error)) return false;
+      } else if (!cuda_fail(cudaMemcpy(dphase, detector.phase.data(), phase_size * sizeof(float),
+                                       cudaMemcpyHostToDevice), "copy detector phase", error)) {
+        return false;
+      }
     }
     return true;
   }
@@ -373,8 +390,10 @@ struct CudaStepper::Impl {
   }
 
   bool setup(std::string* error, const SourceData* source_data,
-             const DetectorData* detector_data) {
+             const DetectorData* detector_data, bool use_plane = false,
+             float dt = 0, float omega = 0) {
     release();
+    plane_detector = use_plane;
     has_source = source_data != nullptr;
     has_detector = detector_data != nullptr;
     if (has_source) source = *source_data;
@@ -407,7 +426,7 @@ struct CudaStepper::Impl {
                                 material_ids.size() * sizeof(unsigned char),
                                 cudaMemcpyHostToDevice), "copy material ids", error)) return false;
     }
-    if (!setup_auxiliary(error)) return false;
+    if (!setup_auxiliary(dt,omega,error)) return false;
     if (options.enable_cuda_graph && !has_source && !has_detector) {
       if (!capture_graph(2, &graph_pair_exec, error) ||
           !capture_graph(1, &graph_tail_exec, error)) return false;
@@ -434,8 +453,16 @@ struct CudaStepper::Impl {
     if (!cuda_fail(status, "launch H kernel", error)) return false;
     std::swap(dH, dHo); std::swap(dpH, dpHo);
     if (has_detector) {
-      phasor_kernel<<<1, 1, 0, stream>>>(dE, dphasor, dphase, detector.monitor_z,
-                                        shape.nx, shape.ny, shape.nz, time_step);
+      const int z = detector.monitor_z;
+      if (plane_detector && shape.nx == 160) {
+        large_plane_phasor<false><<<2,1024,0,stream>>>(dE,dphasor,dphase,z,shape.nz,time_step);
+      } else if (plane_detector) {
+        const int threads = shape.nx == 40 ? 128 : 416;
+        plane_phasor_kernel<false><<<2,threads,0,stream>>>(
+            dE,dphasor,dphase,z,shape.nx,shape.ny,shape.nz,time_step);
+      } else {
+        phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,z,shape.nx,shape.ny,shape.nz,time_step);
+      }
       if (!cuda_fail(cudaGetLastError(), "launch detector kernel", error)) return false;
     }
     ++step_index;
@@ -564,6 +591,11 @@ CudaStepper& CudaStepper::operator=(CudaStepper&&) noexcept = default;
 bool CudaStepper::initialize(const SourceData* source, const DetectorData* detector,
                             std::string* error) {
   return impl_->setup(error, source, detector);
+}
+bool CudaStepper::initialize_plane_detector(const SourceData* source, const DetectorSpec& spec,
+                                            float dt, float omega, std::string* error) {
+  const DetectorData detector{spec.shape,spec.steps,spec.monitor_z,{}};
+  return impl_->setup(error,source,&detector,true,dt,omega);
 }
 bool CudaStepper::step(int time_step, std::string* error) {
   return impl_->launch_step(time_step, error);

@@ -58,6 +58,11 @@ class CudaStepper {
                   const DetectorData* detector = nullptr,
                   std::string* error = nullptr);
 
+  // Single-frequency pulse detector for 40, 80 or 160 square XY planes.
+  // Match fdtdx's complex spatial mean on A100. dt in seconds, omega in rad/s.
+  bool initialize_plane_detector(const SourceData* source, const DetectorSpec& detector,
+                                 float dt, float omega, std::string* error = nullptr);
+
   // Advance exactly one E/H pair.  time_step is the zero-based source and
   // detector sample index and must be monotonic for a given run.
   bool step(int time_step, std::string* error = nullptr);

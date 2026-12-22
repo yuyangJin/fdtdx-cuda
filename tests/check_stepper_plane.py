@@ -1,0 +1,83 @@
+"""Pulse phasors with time-dependent injection and optional field propagation."""
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+from types import SimpleNamespace
+
+from original_m import jax, jnp, np, root
+from fdtdx.config import SimulationConfig
+from fdtdx.core.physics.curl import curl_E, curl_H, interpolate_fields
+from fdtdx.objects.detectors.phasor import PhasorDetector
+
+
+def check(n, z, steps, tmp, propagate=False):
+    shape = (n,n,7 if propagate else 2)
+    seed = 84+n+z
+    rng = np.random.default_rng(seed)
+    # Zero inverse permittivity isolates the detector from curl updates.
+    data = np.zeros((48,*shape),np.float32)
+    data[24:36] = 1
+    data[39:42] = 1
+    data[:3] = rng.normal(size=data[:3].shape)
+    if propagate:
+        data[3:6] = rng.normal(size=data[3:6].shape)
+        data[36:39] = rng.uniform(.25,1,size=data[36:39].shape)
+    src = rng.normal(0,.125,(steps,3,n,n)).astype(np.float32)
+    dt = float(np.float32(.99*400e-9/n/(299792458*np.sqrt(3))))
+    omega = float(np.float32(2*np.pi*299792458/(550e-9 if z else 780e-9)))
+    detector = SimpleNamespace(_config=SimpleNamespace(time_step_duration=dt),
+                               _angular_frequencies=jnp.array([omega]), scaling_mode="pulse", dtype=jnp.complex64,
+                               components=("Ex","Ey"), reduce_volume=True, inverse=False,
+                               grid_slice=(slice(None),slice(None),slice(z,z+1)))
+
+    @jax.jit
+    def update(e, state, t):
+        padded = jnp.pad(e, ((0,0),(1,1),(1,1),(0,0)), mode="wrap")
+        padded = jnp.pad(padded, ((0,0),(0,0),(0,0),(1,1)))
+        fields, h = interpolate_fields(padded,jnp.zeros_like(padded))
+        return PhasorDetector.update(detector,t,fields,h,state,1.,1.)
+
+    state = {"phasor": jnp.zeros((1,1,2),jnp.complex64)}
+    config = SimulationConfig(resolution=400e-9/n, time=1e-14, dtype=jnp.float32, courant_factor=.99)
+    c = np.float32(config.courant_number)
+
+    @jax.jit
+    def advance(e, h, inv_eps, injection):
+        pad = lambda f: jnp.pad(jnp.pad(f, ((0,0),(1,1),(1,1),(0,0)), mode="wrap"),
+                                ((0,0),(0,0),(0,0),(1,1)))
+        zero, one = jnp.zeros_like(data[:6]), jnp.ones_like(data[:6])
+        dh, _ = curl_H(config,pad(h),zero,zero,one,zero,False)
+        e = (e+(c*dh)*inv_eps).at[:,:,:,z].add(injection)
+        de, _ = curl_E(config,pad(e),zero,zero,one,zero,False)
+        return e, h-c*de
+
+    e, h = data[:3].copy(), data[3:6].copy()
+    expected = []
+    for t in range(steps):
+        if propagate:
+            e,h = advance(e,h,data[36:39],src[t])
+        else:
+            e[:,:,:,z] += src[t]
+        state = update(e,state,t)
+        if t+1 in (1,3,steps):
+            expected.append(np.asarray(state["phasor"][0,0]))
+    ref = np.stack(expected)
+    case, source, out = (tmp/name for name in ("case","source","out"))
+    head = struct.pack("3i",*shape)
+    case.write_bytes(head+data.tobytes())
+    source.write_bytes(head+struct.pack("2i",steps,z)+src.tobytes()+bytes(src.nbytes))
+    subprocess.run([root/"build/stepper_plane",case,source,out,str(z),str(dt),str(omega)],check=True)
+    actual = np.fromfile(out,np.complex64).reshape(ref.shape)
+    d = np.abs(ref-actual)
+    print(shape,z,seed,steps,"array_equal",np.array_equal(ref,actual),"max_abs",d.max(),
+          "max_rel",(d/(np.abs(ref)+1e-30)).max(),"nonzero",np.count_nonzero(d))
+    assert ref.tobytes() == actual.tobytes(), (ref,actual)
+
+
+with tempfile.TemporaryDirectory() as folder:
+    for side in (40,80,160):
+        for z, steps in ((0,19),(1,67)):
+            check(side,z,steps,Path(folder))
+        check(side,3,11,Path(folder),True)
+    check(40,0,257,Path(folder))

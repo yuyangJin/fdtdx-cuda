@@ -10,7 +10,7 @@
 using namespace fdtdx_cuda;
 using Clock = std::chrono::steady_clock;
 
-static void benchmark(GridShape shape, bool graph, bool driven) {
+static void benchmark(GridShape shape, bool graph, bool driven, bool pulse = false) {
   constexpr int steps = 64;
   CaseData data;
   data.shape = shape;
@@ -48,7 +48,15 @@ static void benchmark(GridShape shape, bool graph, bool driven) {
   for (int trial=0; trial<=9; ++trial) {
     for (int pass=0; pass<2; ++pass) {
       const int batch = (pass+trial)%2;
-      check(solver.initialize(driven ? &src : nullptr,driven ? &det : nullptr,&error));
+      if (pulse) {
+        // One period over 64 steps, like generate_detector. A power-of-two
+        // time unit keeps the argument of sin/cos identical in float32.
+        const float dt = std::ldexp(1.f,-56);
+        const float omega = (2.f*3.14159265358979323846f/steps)/dt;
+        check(solver.initialize_plane_detector(&src,{shape,steps,det.monitor_z},dt,omega,&error));
+      } else {
+        check(solver.initialize(driven ? &src : nullptr,driven ? &det : nullptr,&error));
+      }
       auto& output = history[batch];
       if (driven && (solver.run_sampled(surface,{1,steps+1},output) || solver.current_step()!=0))
         throw std::runtime_error("invalid schedule advanced solver");
@@ -75,7 +83,7 @@ static void benchmark(GridShape shape, bool graph, bool driven) {
   }
   for (auto& t : times) std::sort(t.begin(),t.end());
   std::cout << shape.nx << 'x' << shape.ny << 'x' << shape.nz << " graph=" << graph
-            << " driven=" << driven << " steps=" << steps << " single_us=" << times[0][4]
+            << " driven=" << driven << " pulse=" << pulse << " steps=" << steps << " single_us=" << times[0][4]
             << " batch_us=" << times[1][4] << " speedup=" << times[0][4]/times[1][4]
             << " byte_equal=1\n";
 }
@@ -85,5 +93,6 @@ int main() {
     benchmark(shape,false,false);
     benchmark(shape,true,false);
     benchmark(shape,false,true);
+    benchmark(shape,false,true,true);
   }
 }

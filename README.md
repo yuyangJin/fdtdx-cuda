@@ -155,6 +155,32 @@ make build/benchmark_probe_history
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_probe_history
 ```
 
+### 从脉冲中测量一个频率的透射电场
+
+`initialize_plane_detector` 适用于完整的 40×40、80×80 或 160×160 横截面。
+输入时间间隔（秒）和角频率（弧度每秒），GPU 计算每一步的相位。探测器
+插值 Ex 和 Ey，分别乘以该步的复相位，取空间平均后按时间累加。
+这是原版 `scaling_mode="pulse"`、`reduce_volume=True` 的单频用法。
+
+```cpp
+fdtdx_cuda::DetectorSpec spec{shape, steps, monitor_z};
+if (!solver.initialize_plane_detector(&source, spec, dt, omega, &error) ||
+    !solver.run(0, steps, &error)) throw std::runtime_error(error);
+std::vector<float> phasor;
+if (!solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error);
+```
+
+没有光源时传入 `nullptr`。可用 `run_sampled` 同时记录其他探测值。
+输出依次为 Ex 实部、Ex 虚部、Ey 实部、Ey 虚部。原有 `initialize`
+仍接受自定义相位表并采用串行求和，两条路径浮点顺序不同。此接口暂不
+支持任意大小截面、连续波缩放及多频率。验证命令如下。
+
+```bash
+source scripts/load_env.sh
+make build/stepper_plane
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_stepper_plane.py
+```
+
 ## 构建
 
 ```bash

@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–81</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–84</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <h2>总览 · 同一个任务值得用两张 A100 吗？（#76）</h2>
 <table><tr><th>双偏振完整任务</th><th>原版单卡</th><th>CUDA 单卡</th><th>CUDA 双卡</th><th>建议</th></tr>
@@ -107,6 +107,26 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <h3>如果只想知道有多少能量穿过整个顶面呢？</h3>
 <p>在顶面每个网格点计算垂直穿过它的能流，再把这些数相加。电场和磁场则取平均值。计算在 GPU 上完成，CPU 每个分量只接收一个数。以 80×80 顶面同时读取能量密度和三个能流分量为例，逐点读回需要 102400 字节，读回四个总和只需 16 字节。</p>
 <p>在同一块 A100 上，普通流推进后，80×80 顶面逐点读回平均用时 39.61 微秒，读回总和用时 36.05 微秒。40×40 顶面分别为 29.27 和 37.91 微秒。小探测面减少的传输时间不足以抵消新增的求和开销。这些时间只覆盖探测、读回和同步，两种输出用途不同。</p>
+<h3>连续记录 64 步，怎样减少 CPU 等待？</h3>
+<p>每一步在 GPU 上记下四个数，64 步后一次传回。数据量仍是 1024 字节，CPU 只等一次。只测场推进和顶面采样，普通流下 40×40×300 网格从 6.82 毫秒降到 5.92 毫秒，80×80×17 从 2.62 降到 1.76 毫秒。</p>
+<h3>怎样从一个脉冲里提取特定频率？</h3>
+<p>选定频率后，让一根单位指针按这个频率旋转。每一步把电场乘以指针的水平、竖直坐标，分别累加到实部和虚部。与指针同频的振荡会持续贡献信号。探测面上每个网格点都要参与计算。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 270" role="img" aria-label="四十乘四十探测面上线程零的采样点，以及同一频率的复相位指针">
+<defs><pattern id="mesh84" width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="#d6f1ee" stroke="#609b9d" stroke-width=".5"/></pattern>
+<marker id="arrow84" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#b44617"/></marker></defs>
+<rect x="50" y="25" width="200" height="200" fill="url(#mesh84)"/>
+<g fill="#c4480e"><circle cx="52.5" cy="27.5" r="3.5"/><circle cx="92.5" cy="42.5" r="3.5"/><circle cx="132.5" cy="57.5" r="3.5"/><circle cx="172.5" cy="72.5" r="3.5"/><circle cx="212.5" cy="87.5" r="3.5"/><circle cx="52.5" cy="107.5" r="3.5"/><circle cx="92.5" cy="122.5" r="3.5"/><circle cx="132.5" cy="137.5" r="3.5"/><circle cx="172.5" cy="152.5" r="3.5"/><circle cx="212.5" cy="167.5" r="3.5"/><circle cx="52.5" cy="187.5" r="3.5"/><circle cx="92.5" cy="202.5" r="3.5"/><circle cx="132.5" cy="217.5" r="3.5"/></g>
+<g fill="#173857" font-size="16"><text x="52" y="251">40 × 40 个采样点</text>
+<text x="280" y="54">每个电场分量用 128 个线程</text><text x="280" y="89">按行编号，线程 0 处理</text><text x="280" y="117">第 0、128、256 … 个点</text>
+<text x="280" y="165">先在每 32 个线程内求和</text><text x="280" y="193">再合并 4 组，除以 1600</text>
+<text x="800" y="246">实部</text><text x="618" y="26">虚部</text></g>
+<circle cx="746" cy="131" r="95" fill="#eef5f9" stroke="#84a1b2"/>
+<path d="M620 131H877M746 16V245" stroke="#28445b"/>
+<path d="M746 131L803 55" stroke="#b44617" stroke-width="3" marker-end="url(#arrow84)"/>
+<path d="M746 55H803V131" stroke="#006a63" fill="none" stroke-dasharray="4 3"/>
+<g fill="#173857" font-size="16"><text x="812" y="52">相位 ωt</text><text x="647" y="69">sin(ωt)</text><text x="755" y="152">cos(ωt)</text></g>
+</svg></div><figcaption>左图橙色标记线程 0 的 13 个采样点，线程按展平后的点号分工。右图为同一时刻各点共用的相位。Ex 和 Ey 分别由一个线程块处理。</figcaption></figure>
+<p>加入光源和频域探测，保留 64 步批量记录。将单线程遍历替换为原版顺序的并行求和后，40×40×300 从 26.38 毫秒降至 5.64 毫秒，80×80×17 从 54.03 降至 2.40 毫秒。这里比较 C++ 接口的 64 步耗时，未计初始化和文件读写。两条路径浮点顺序不同，新路径精度单独与原版核对。</p>
 <h2>细网格里的 1200 层，怎样分给 600 个线程？</h2>
 <p>L 档沿光传播方向每 2.5 纳米取样一次。一个 GPU 线程块最多容纳 1024 个线程。把整列分成前后各 600 层，让线程 0 负责第 0 和 600 层，线程 599 负责第 599 和 1199 层。这样相邻两层就能在同一个线程块中交换数据。</p>
 <figure><div class="scroll"><svg viewBox="0 0 940 270" role="img" aria-label="沿深度方向交错排布的电场和磁场，跨越第599和600层的差分">
