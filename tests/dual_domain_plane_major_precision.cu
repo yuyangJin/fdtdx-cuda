@@ -188,7 +188,11 @@ void gather(const Part& part, const float* device_field, std::vector<float>& out
 }  // namespace
 
 int main(int argc, char** argv) {
-  const bool async_mode = argc > 1 && std::strcmp(argv[1], "async") == 0;
+  const char* mode = argc > 1 ? argv[1] : "sync";
+  const bool async_mode = std::strcmp(mode, "async") == 0 ||
+                          std::strcmp(mode, "domain_async") == 0;
+  const bool domain_only = std::strcmp(mode, "domain") == 0 ||
+                           std::strcmp(mode, "domain_async") == 0;
   const bool single_mode = argc > 1 && std::strcmp(argv[1], "single") == 0;
   int count = 0;
   check(cudaGetDeviceCount(&count), "get device count");
@@ -238,6 +242,7 @@ int main(int argc, char** argv) {
 
   const int blocks = (cells + 127) / 128;
   double halo_ms = 0.0;
+  const auto work_start = std::chrono::steady_clock::now();
   for (int step = 0; step < steps; ++step) {
     if (single_mode) {
       check(cudaSetDevice(0), "single reference E device");
@@ -249,6 +254,37 @@ int main(int argc, char** argv) {
           re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,376.730313668f);
       check(cudaGetLastError(), "single reference H launch");
       check(cudaDeviceSynchronize(), "single reference H sync");
+      continue;
+    }
+    if (domain_only) {
+      if (async_mode) {
+        launch_both_async(parts[0], parts[1], true);
+      } else {
+        launch(parts[1], true); launch(parts[0], true);
+      }
+      auto domain_start = std::chrono::steady_clock::now();
+      if (async_mode) {
+        exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+        exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+      } else {
+        exchange(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+        exchange(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+      }
+      halo_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-domain_start).count();
+      if (async_mode) {
+        launch_both_async(parts[0], parts[1], false);
+      } else {
+        launch(parts[1], false); launch(parts[0], false);
+      }
+      domain_start = std::chrono::steady_clock::now();
+      if (async_mode) {
+        exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+        exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+      } else {
+        exchange(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+        exchange(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+      }
+      halo_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-domain_start).count();
       continue;
     }
     check(cudaSetDevice(0), "reference E device");
@@ -292,18 +328,31 @@ int main(int argc, char** argv) {
   check(cudaStreamSynchronize(parts[0].stream), "sync final domain stream 0");
   check(cudaSetDevice(parts[1].device), "sync final domain 1");
   check(cudaStreamSynchronize(parts[1].stream), "sync final domain stream 1");
+  const double work_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - work_start).count();
   std::vector<float> ref_e(e.size()), ref_h(h.size()), got_e(e.size()), got_h(h.size());
   check(cudaSetDevice(0), "read ref");
   check(cudaMemcpy(ref_e.data(), re, ref_e.size()*sizeof(float), cudaMemcpyDeviceToHost), "read ref E");
   check(cudaMemcpy(ref_h.data(), rh, ref_h.size()*sizeof(float), cudaMemcpyDeviceToHost), "read ref H");
   if (single_mode) {
-    std::printf("single_mode_completed=true steps=%d\n", steps);
+    std::printf("single_mode_completed=true steps=%d work_host_ms=%.3f\n", steps, work_ms);
     check(cudaSetDevice(parts[0].device), "destroy single domain 0");
     check(cudaEventDestroy(parts[0].ready), "destroy single event 0");
     check(cudaStreamDestroy(parts[0].stream), "destroy single stream 0");
     check(cudaSetDevice(parts[1].device), "destroy single domain 1");
     check(cudaEventDestroy(parts[1].ready), "destroy single event 1");
     check(cudaStreamDestroy(parts[1].stream), "destroy single stream 1");
+    return 0;
+  }
+  if (domain_only) {
+    std::printf("domain_only_completed=true steps=%d mode=%s work_host_ms=%.3f halo_host_ms=%.3f\n",
+                steps, mode, work_ms, halo_ms);
+    check(cudaSetDevice(parts[0].device), "destroy domain-only 0");
+    check(cudaEventDestroy(parts[0].ready), "destroy domain-only event 0");
+    check(cudaStreamDestroy(parts[0].stream), "destroy domain-only stream 0");
+    check(cudaSetDevice(parts[1].device), "destroy domain-only 1");
+    check(cudaEventDestroy(parts[1].ready), "destroy domain-only event 1");
+    check(cudaStreamDestroy(parts[1].stream), "destroy domain-only stream 1");
     return 0;
   }
   gather(parts[0], parts[0].e, got_e); gather(parts[1], parts[1].e, got_e);
