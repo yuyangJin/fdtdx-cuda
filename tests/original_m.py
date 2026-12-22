@@ -123,6 +123,13 @@ if __name__ == "__main__":
                         "l": (2.5, (160,160,1200), 33568), "xl": (10, (320,320,300), 8392)}[size]
     suffix = "_y" if pol == "y" else ""
     folder = Path(os.environ.get("FDTD_REF_DIR", root / "tests/data"))
+    if sys.argv[1:] == ["--empty-reference"]:
+        if folder.resolve().name != "empty":
+            raise ValueError("empty reference requires a separate empty/ directory")
+        S["pillar_wx_nm"] = S["pillar_wy_nm"] = 0.
+        print("empty_reference=True")
+    elif sys.argv[1:]:
+        raise ValueError("unknown reference options")
     folder.mkdir(parents=True, exist_ok=True)
     def checkpoint(t):
         return folder / f"segment_{size}{suffix}_{t}.bin"

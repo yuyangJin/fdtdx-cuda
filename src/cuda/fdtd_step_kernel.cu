@@ -11,8 +11,10 @@
 #include "supercell.cuh"
 #include "time_block.cuh"
 #include "fdtdx_cuda/bic_transmission.hpp"
+#include "fdtdx_cuda/pillar_response.hpp"
 
-static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spectrum_out = nullptr) {
+static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spectrum_out = nullptr,
+                    fdtdx_cuda::PillarPhasor* pillar_out = nullptr) {
   bool gaussian = false;
   int src_z = -1;
   double dx = 0, wavelength = 0, bandwidth = 0;
@@ -764,6 +766,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     } else {
       CUDA_OK(cudaMemcpy(ph.data(),dphasor,phasor_size*nf,cudaMemcpyDeviceToHost));
     }
+    if (pillar_out) {
+      if (ph.size() != pillar_out->size()) return 1;
+      std::copy(ph.begin(),ph.end(),pillar_out->begin());
+    }
     if (spectrum_out) {
       static_assert(bic::output_floats == std::tuple_size<fdtdx_cuda::Spectrum>::value);
       if (!spectrum) return 1;
@@ -851,7 +857,37 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
 
+static int run_pillar_response(int argc, char** argv, const char* mode) {
+  if ((argc != 3 && argc != 6) || !*argv[2] ||
+      (argc == 6 && std::strcmp(argv[3],"--width-nm"))) {
+    std::fprintf(stderr,"usage: %s %s prefix [--width-nm X Y]\n",argv[0],argv[1]);
+    return 1;
+  }
+  const std::string prefix(argv[2]);
+  fdtdx_cuda::PillarResponse responses[2];
+  for (int i=0; i<2; ++i) {
+    const char* pol = i ? "y" : "x";
+    const auto path = prefix+"."+pol, bare = path+".empty";
+    const char* args[] = {argv[0],mode,path.c_str(),pol,"--width-nm",
+                          argc == 6 ? argv[4] : nullptr,argc == 6 ? argv[5] : nullptr};
+    const char* reference[] = {argv[0],mode,bare.c_str(),pol,"--width-nm","0","0"};
+    fdtdx_cuda::PillarPhasor pillar{}, empty{};
+    if (simulate(argc+1,args,nullptr,&pillar) || simulate(7,reference,nullptr,&empty)) return 1;
+    if (!fdtdx_cuda::pillar_response(pillar,empty,i,responses[i])) {
+      std::fprintf(stderr,"invalid reference or nonfinite response for %s\n",pol);
+      return 1;
+    }
+  }
+  return fdtdx_cuda::write_pillar_response(prefix+".json",responses);
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1) {
+    for (const char* size : {"s","m","l","xl"}) {
+      if (std::string("--pillar-response-")+size == argv[1])
+        return run_pillar_response(argc,argv,(std::string("--pillar-")+size).c_str());
+    }
+  }
   const bool pair_s = argc > 1 && !std::strcmp(argv[1],"--bic-pair-s");
   const bool pair_m = argc > 1 && !std::strcmp(argv[1],"--bic-pair-m");
   if (!pair_s && !pair_m) return simulate(argc,argv);

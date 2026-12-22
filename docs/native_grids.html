@@ -4,8 +4,19 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–71</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–72</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
+<h2>完整任务 · 两种入射偏振，各算一次有柱和一次空基底</h2>
+<table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
+<tr><td>S · 10 nm</td><td>35.125 秒</td><td>1.214 秒</td><td>28.93 倍</td></tr>
+<tr><td>M · 5 nm</td><td>221.709 秒</td><td>11.799 秒</td><td>18.79 倍</td></tr></table>
+<p>作业 334178、334173。每档在同一张 A100 上运行原始 bench_fdtdx.py 一次，包含启动、建模、即时编译和结果导出。预编译的 CUDA 程序运行三次取中位数，同时保留四份完整的电磁场。两种偏振共六个指标逐位相同。</p>
+<p>对 x 偏振入射光，取有柱和空基底的透射电场 x 分量之比。这个复数的模平方给出相对透射率，辐角给出相位变化。把分子改成有柱时的 y 分量，就能计算交叉偏振透射率。对 y 偏振入射光，交换 x 和 y 即可。</p>
+<table><tr><th>M 档入射光</th><th>相对透射率</th><th>相位变化</th><th>交叉偏振透射率</th></tr>
+<tr><td>x 偏振</td><td>1.023458</td><td>1.198656 弧度</td><td>7.17 × 10⁻⁷</td></tr>
+<tr><td>y 偏振</td><td>1.009787</td><td>0.774222 弧度</td><td>7.17 × 10⁻⁷</td></tr></table>
+<p>表中数值为显示而舍入。相对透射率大于 1 表示透过的光强超过只有基底时的透射光强。</p>
+<h2>单次仿真 · 仅计算 x 偏振的有柱结构</h2>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm，8392 步</td><td>25.015 秒</td><td>0.630 秒</td><td>39.71 倍</td></tr>
 <tr><td>M · 5 nm，16784 步</td><td>69.313 秒</td><td>3.116 秒</td><td>22.24 倍</td></tr></table>
