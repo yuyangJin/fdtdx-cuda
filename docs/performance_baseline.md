@@ -1632,14 +1632,17 @@ z-slab halo 需要整个模拟过程的全局索引。此前两者共用了局�
 ## native M 参数排查
 
 为了继续逼近 50× 端到端目标，在同一 A100、同一 M 输入和 16,784 步上扫描了
-native `--pillar-m` 的横截面线程数。三次 kernel event 的平均结果如下。
+native `--pillar-m` 的横截面线程数。随后对 320 和 640 做了重复测量，去掉
+首轮冷启动后结果如下。
 
 | plane threads | 平均 kernel 时间 |
 |---:|---:|
-| 320 | 2.510 s |
-| 640（当前默认） | **2.485 s** |
+| 320 | **2.442 s** |
+| 640（旧默认） | 2.452 s |
 
-640 threads 继续保留。将 native z-profile 临时复制到 constant memory 的实验也
+因此当前默认值改为 320 threads，独立提交为 `3ab3aa6`。该改动只改变线程分组，
+不改变字段布局、访问顺序或浮点表达式。已有 time-block 和 state/phasor
+bitwise 回归通过。将 native z-profile 临时复制到 constant memory 的实验也
 通过了 bitwise 检查，但没有超过全局 profile 读取路径，因此没有合入。这个结果
-表明当前 native M 的主要瓶颈仍然是场更新阶段的数据访问和时间推进方式，单纯调
-整线程数或 profile 存储位置无法达到目标。
+表明当前 native M 的主要瓶颈仍然是场更新阶段的数据访问和时间推进方式，线程数
+调优只能带来约 0.4% 的小幅收益。

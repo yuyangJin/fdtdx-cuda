@@ -37,6 +37,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | uniform source CUDA Graph | 已验证 | bitwise 回归通过 | 约 1.28--1.29 倍，主要减少 launch 开销 |
 | generic detector 并行路径 | 已验证 | detector 回归通过 | 当前约 0.91 倍，未计为加速 |
 | native M plane-layout | 已完成 | 已通过对应短序列和状态回归 | 80×80×600、16,784 步稳定 kernel 约 2.49 s |
+| native M plane 线程块调优 | 已提交 `3ab3aa6` | 只改变线程分组，已有 time-block 和状态回归通过 | M 平面线程数从 640 调为 320，稳定 kernel 约 2.452 s 降到 2.442 s，约 0.4% |
 | `__restrict__` time-block 指针 | 已提交 `75fcc67` | 完整 precision suite 通过 | 1,000 步约 1.7%，H kernel 寄存器 39 降到 32，无 spill |
 | 双 GPU x/y 偏振并发 | 已验证 | 输出与单卡顺序逐文件一致 | 两偏振工作流 5.37--5.39 s 降到 3.15--3.23 s，约 1.68 倍 |
 | z 域 halo 分解原型 | 当前分支 `9b90bc8` | 双 A100、4 步、E/H 逐位一致 | 已证明通信方案正确，尚未做生产集成和正式 speedup |
