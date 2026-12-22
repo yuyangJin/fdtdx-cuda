@@ -192,6 +192,12 @@ CPU scan 和 JAX GPU scan trace 做成对比较，并同时报告 trace index、
 分量编号、最大绝对误差和非零差异数。这样后续新增 reference backend 时可以
 复用同一比较器，避免只看汇总误差而遗漏首次分歧位置。
 
+`tests/run_scan_backend_matrix.sh`（#105）把这项诊断固化为 octave/A100 入口。
+它会在同一个作业内生成 JAX CPU reference、JAX GPU reference 和 CUDA trace，
+随后调用统一比较器。脚本会检查 Slurm 分区和 GPU 型号，避免在错误节点上产生
+不可比较的结果。由于本轮 octave 节点没有空闲 A100，脚本已完成 shell 语法检查，
+尚未取得新的运行输出。
+
 ## 2026-12-22 纯 C++ setup API
 
 `feat#31` 到 `feat#35` 将 case、source、detector、waveform、CPML 和材料
