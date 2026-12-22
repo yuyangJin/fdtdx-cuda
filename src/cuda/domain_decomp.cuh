@@ -31,6 +31,76 @@ __global__ void unpack_z_plane(const float* __restrict__ packed,
   field[(component * plane + p) * nz_local + k] = packed[q];
 }
 
+// Plane-major local layout used by the communication prototype. Each cell is
+// stored as [Ex,Ey,Ez] or [Hx,Hy,Hz], and cells in one z plane are contiguous.
+// This makes one halo plane a contiguous 3*nx*ny float transfer.
+template<bool Electric>
+__global__ void update_interleaved_z_profile(
+    const float* __restrict__ opposite, const float* __restrict__ psi_in,
+    const float* __restrict__ a, const float* __restrict__ b,
+    const float* __restrict__ E_in, const float* __restrict__ H_in,
+    const unsigned char* __restrict__ material_id,
+    float* __restrict__ field_out, float* __restrict__ psi_out,
+    int nx, int ny, int nz_local, float c) {
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  const int plane = nx * ny;
+  const int n = plane * nz_local;
+  if (q >= n) return;
+  const int k = q / plane;
+  if (k == 0 || k == nz_local - 1) return;
+  const int p = q - k * plane;
+  const int i = p / ny;
+  const int j = p - i * ny;
+  const int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
+  const int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
+  const int qm_i = k * plane + im * ny + j;
+  const int qm_j = k * plane + i * ny + jm;
+  const int qp_i = k * plane + ip * ny + j;
+  const int qp_j = k * plane + i * ny + jp;
+  const int qm_k = q - plane;
+  const int qp_k = q + plane;
+  if constexpr (Electric) {
+    const float h0 = opposite[3 * q + 0], h1 = opposite[3 * q + 1], h2 = opposite[3 * q + 2];
+    const float dyHz = h2 - opposite[3 * qm_j + 2];
+    const float dzHy = h1 - opposite[3 * qm_k + 1];
+    const float dzHx = h0 - opposite[3 * qm_k + 0];
+    const float dxHz = h2 - opposite[3 * qm_i + 2];
+    const float dxHy = h1 - opposite[3 * qm_i + 1];
+    const float dyHx = h0 - opposite[3 * qm_j + 0];
+    const int profile = 2 * nz_local + k;
+    float p1 = 0.f, p2 = 0.f;
+    if (a[profile] != 0.f) {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
+    const float ie = c_inv_eps_values[material_id[q]];
+    field_out[3 * q + 0] = E_in[3 * q + 0] + (c * ie) * (dyHz - (dzHy + p1));
+    field_out[3 * q + 1] = E_in[3 * q + 1] + (c * ie) * ((dzHx + p2) - dxHz);
+    field_out[3 * q + 2] = E_in[3 * q + 2] + (c * ie) * (dxHy - dyHx);
+  } else {
+    const float e0 = opposite[3 * q + 0], e1 = opposite[3 * q + 1], e2 = opposite[3 * q + 2];
+    const float dyEz = opposite[3 * qp_j + 2] - e2;
+    const float dzEy = opposite[3 * qp_k + 1] - e1;
+    const float dzEx = opposite[3 * qp_k + 0] - e0;
+    const float dxEz = opposite[3 * qp_i + 2] - e2;
+    const float dxEy = opposite[3 * qp_i + 1] - e1;
+    const float dyEx = opposite[3 * qp_j + 0] - e0;
+    const int profile = 5 * nz_local + k;
+    float p1 = 0.f, p2 = 0.f;
+    if (a[profile] != 0.f) {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
+    field_out[3 * q + 0] = H_in[3 * q + 0] - c * (dyEz - (dzEy + p1));
+    field_out[3 * q + 1] = H_in[3 * q + 1] - c * ((dzEx + p2) - dxEz);
+    field_out[3 * q + 2] = H_in[3 * q + 2] - c * (dxEy - dyEx);
+  }
+}
+
 template<bool Electric>
 __global__ void update_sparse_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
