@@ -95,6 +95,15 @@ int main(int argc, char** argv) {
     }
     uniform = empty && !full_grid && !width && !buffer_set && !layout_set && !graph_set;
     if (uniform) in_place = true;
+    // The entire S field fits in L2. Keep one slab and replay a batch
+    // without cutting the detector or shifting the slab boundary.
+    if (small && !xl && !uniform && !width && !buffer_set && !full_grid &&
+        (!layout_set || planes)) {
+      planes = true;
+      width = grid.nz;
+      depth = 32;
+      if (!graph_set) block_graph = true;
+    }
     // An L plane holds four times as many samples as an M plane.
     // Use a thinner slab to leave room for the CPML history in L2.
     const int default_width = large ? 24 : 64;
@@ -105,9 +114,9 @@ int main(int argc, char** argv) {
     }
     if (!graph_set && width == default_width && depth == default_depth && !small)
       block_graph = true;
-    if (!layout_set) planes = width && !small;
-    if (layout_set && (!width || small)) {
-      std::fprintf(stderr, "layout selection requires time-blocked M or L\n");
+    if (!layout_set && !small) planes = width;
+    if (layout_set && (!width || xl)) {
+      std::fprintf(stderr, "layout selection requires time-blocked S, M or L\n");
       return 1;
     }
     if (width && !planes && width != 32 && width != 64 && width != 128) {
@@ -574,8 +583,12 @@ int main(int argc, char** argv) {
     else if (nx == 160 && ny == 160) {
       if (planes) large_plane_phasor<true><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
       else large_plane_phasor<false><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
-    } else if (planes) plane_phasor_kernel<true><<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
-    else plane_phasor_kernel<false><<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+    } else {
+      // Preserve the upstream reduction tree independently of field layout.
+      const int lanes = plane == 1600 ? 128 : 416;
+      if (planes) plane_phasor_kernel<true><<<2,lanes,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+      else plane_phasor_kernel<false><<<2,lanes,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+    }
   };
   if (uniform) {
     const int pol = argv[3][0] == 'y';
@@ -599,17 +612,19 @@ int main(int argc, char** argv) {
     // At local step t the E slab shifts down t planes. H shifts down
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
-    const int first_cut = (monitor_z + width/2) % width;
+    const int first_left = width == nz ? 0 : (monitor_z + width/2) % width - width;
+    constexpr int small_threads = 64;
+    static_assert(pillar::small.nx*pillar::small.ny % small_threads == 0);
     static_assert(pillar::large.nx*pillar::large.ny % threads == 0);
     static_assert(pillar::medium.nx*pillar::medium.ny % threads == 0);
     std::fprintf(stderr,"field_layout=%s\n",planes ? "zxy" : "xyz");
-    const dim3 block = planes ? dim3(threads) : dim3(width, threads/width);
+    const dim3 block = planes ? dim3(small ? small_threads : threads) : dim3(width, threads/width);
     auto region = [&](int lo, int hi) {
-      if (planes) return dim3(plane/threads,1,hi-lo);
+      if (planes) return dim3(plane/block.x,1,hi-lo);
       return dim3(ny/block.y, nx, (hi-lo+width-1)/width);
     };
     auto launch_batch = [&](auto layout, int base, int count) -> cudaError_t {
-      for (int left=first_cut-width; left<nz; left+=width) {
+      for (int left=first_left; left<nz; left+=width) {
         const int right = left+width;
         for (int t=0; t<count; ++t) {
           const int step = base+t;
@@ -635,6 +650,7 @@ int main(int argc, char** argv) {
     };
     auto enqueue_batch = [&](int base, int count) {
       if (!planes) return launch_batch(std::integral_constant<int,0>{},base,count);
+      if (small) return launch_batch(std::integral_constant<int,pillar::small.ny>{},base,count);
       if (large) return launch_batch(std::integral_constant<int,pillar::large.ny>{},base,count);
       return launch_batch(std::integral_constant<int,pillar::medium.ny>{},base,count);
     };

@@ -8,14 +8,15 @@ nvidia-smi --query-gpu=name --format=csv,noheader | grep A100
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 nvcc -O3 --fmad=false -arch=sm_80 -Iinclude -Isrc/cuda tests/time_block_region.cu -o "$tmp/run"
-for seed in 57 157 60 160 61 161; do
+for seed in 57 157 60 160 61 161 68 168; do
   opts=()
   if [[ $seed == *60 ]]; then opts+=(planes); fi
   if [[ $seed == *61 ]]; then opts+=(large); fi
+  if [[ $seed == *68 ]]; then opts+=(small); fi
   python - "$tmp/input" "$seed" "${opts[@]}" <<'PY'
 import struct, sys
 import numpy as np
-shape = {"large": (8,160,97), "planes": (8,80,97), "depth": (9,8,97)}[sys.argv[3] if sys.argv[3:] else "depth"]
+shape = {"small": (8,40,97), "large": (8,160,97), "planes": (8,80,97), "depth": (9,8,97)}[sys.argv[3] if sys.argv[3:] else "depth"]
 print("shape", shape, "seed", sys.argv[2])
 rng = np.random.default_rng(int(sys.argv[2]))
 data = np.zeros((48,*shape),np.float32)

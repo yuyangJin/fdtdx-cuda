@@ -285,7 +285,7 @@ done
 M 和 L 时间分块默认使用 `--plane-layout`。每次 128 个线程覆盖同一 z 层的
 128 个连续点，场、吸收层历史量和材料编号采用 [z,x,y] 存放。
 输出时使用一份单分量缓冲区（M 15.36 MB，L 122.88 MB）逐分量恢复 [x,y,z]，无需更改读取程序。
-`--depth-layout` 恢复 #59 的布局。这两个开关仅用于开启时间分块的 M 和 L。L 使用旧布局时须指定兼容的分块宽度，例如 `--time-block 64 24 --depth-layout`。
+`--depth-layout` 恢复 #59 的布局。这两个开关需要时间分块。L 使用旧布局时须指定兼容的分块宽度，例如 `--time-block 64 24 --depth-layout`。
 以下命令分别验证局部更新、完整结果和同卡端到端耗时。
 
 ```bash
@@ -427,4 +427,21 @@ for geometry in empty bars; do
     srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_interval.py 80 "$geometry" "$end"
   done
 done
+```
+
+### S 网格的场布局与探测器求和
+
+矩形柱和双条结构的 S 网格每层有 40×40 个点。默认将同一深度的点连续存放，
+每个线程块处理 64 个点。整个网格只分一块，每次用 CUDA Graph 重放 32 步，
+最后单独计算不足 32 步的部分。单频探测器仍按 128 个线程分组累加，
+使同一组电场采样点按原版顺序相加。输出文件的坐标顺序不变。
+用 `--in-place` 可恢复旧实现。空基底默认仍使用上文的单列传播。
+
+准备好上文 S 柱和 S 双条的原版参考后，可交替测试两种布局。
+第二条命令独立核验曾暴露浮点求和顺序差异的 y 偏振样例。
+
+```bash
+source scripts/load_env.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/benchmark_small_planes.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_pillar_widths.py s y
 ```

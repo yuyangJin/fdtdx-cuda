@@ -12,7 +12,7 @@ __global__ void update(float* field, const float* opposite, float* psi,
                        int begin, int end, float c) {
   constexpr bool Planes = PlaneSide != 0;
   constexpr int row = Planes ? PlaneSide : 1;
-  // A transverse block covers 128 consecutive
+  // A transverse block covers 64 (S) or 128 (M and L) consecutive
   // transverse samples, so all lanes share a depth even after a slab shift.
   const int k = begin + (Planes ? blockIdx.z : blockIdx.z * blockDim.x + threadIdx.x);
   if (k >= end) return;

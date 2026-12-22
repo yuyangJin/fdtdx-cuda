@@ -6,7 +6,7 @@
 template<int Side>
 int run(char** argv) {
   constexpr bool Planes = Side != 0;
-  constexpr int width = Side == 160 ? 24 : 32;
+  constexpr int width = Side == 40 ? 97 : Side == 160 ? 24 : 32;
   constexpr pillar::Grid g{Planes ? 8 : 9, Planes ? Side : 8,97,4,3,60,29,5e-9};
   constexpr int n = g.nx*g.ny*g.nz;
   constexpr float c = 0.99f / 1.7320508075688772f;
@@ -39,8 +39,9 @@ int run(char** argv) {
   CUDA_OK(cudaMemcpy(params,profiles.data(),profiles.size()*sizeof(float),cudaMemcpyHostToDevice));
   dim3 grid(g.ny/4,g.nx), block(32,4);
   if (Planes) {
-    grid = dim3(g.nx*g.ny/128);
-    block = dim3(128);
+    constexpr int threads = Side == 40 ? 64 : 128;
+    grid = dim3(g.nx*g.ny/threads);
+    block = dim3(threads);
   }
   for (int start=0; start<g.nz; start+=width) {
     for (int t=0; t<g.steps; ++t) {
@@ -83,6 +84,7 @@ int run(char** argv) {
 
 int main(int argc, char** argv) {
   if (argc == 3) return run<0>(argv);
+  if (argc == 4 && !std::strcmp(argv[3],"small")) return run<40>(argv);
   if (argc == 4 && !std::strcmp(argv[3],"planes")) return run<80>(argv);
   if (argc == 4 && !std::strcmp(argv[3],"large")) return run<160>(argv);
   return 2;

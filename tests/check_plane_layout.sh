@@ -12,7 +12,7 @@ reject() {
   if "$exe" "--pillar-$1" "$tmp/no" x "${@:2}"; then exit 1; fi
   [[ ! -e $tmp/no ]]
 }
-reject s --plane-layout
+reject s --double-buffer --plane-layout
 reject m --plane-layout --depth-layout
 reject m --double-buffer --plane-layout
 reject xl --time-block 64 24 --plane-layout
