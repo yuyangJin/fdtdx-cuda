@@ -23,13 +23,14 @@
 <tr><td>z-only CPML profile</td><td>检查 CPML 系数是否只随 z 变化。满足条件时把 profile 放入 constant memory，省去横向重复读取。</td><td>完整 M 输入从 13.850418 s 降到 8.105301 s，平均 1.709 倍。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>材料 ID 压缩</td><td>确认三个 inv_eps 分量相同且只有 3 个 float 值，用一个 byte ID 查 constant memory 中的原始 float。</td><td>包含在上面的 1.709 倍结果中，完整输出通过 <code>cmp</code>。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>CUDA Graph</td><td>把两个时间步的 E/H kernel 捕获成一个 Graph，减少 CPU launch 次数。奇数步使用单步 tail Graph。</td><td>相对 z-profile 加材料 ID 的基线为 1.0047 倍，约 0.46% 提升。</td><td class="ok">A100 bitwise 通过</td></tr>
+<tr><td>z 邻居 warp shuffle</td><td>z-contiguous 布局中用 warp shuffle 读取同一 warp 内的前后 z 单元，跨 warp 时回退到全局读取。</td><td>完整 M、16,784 步 kernel 平均 4.3528 s 降到 4.3236 s，约 1.0068 倍。默认启用，保留 shared-memory 回退。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>纯 C++ setup API</td><td>抽出 case、source、detector、waveform、CPML 和材料系数的读写与生成接口。</td><td>输入 binary 与拆分前 generator 逐字节一致。接口 smoke 和 hash regression 通过。</td><td class="ok">A100 GPU 回归通过</td></tr>
 <tr><td>可复用 C++ CUDA stepper API</td><td>新增 <code>CudaStepper</code> 对象，直接在 C++ 进程中管理 CUDA 状态、执行 E/H 时间步，并接收 source 和 detector。</td><td>对象 API 与 CLI 在 9×8×11、8 步 Gaussian uniform source + detector 测例上状态和 phasor 逐字节一致。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>对象 API 的 CUDA Graph</td><td>为无 source/detector 的纯传播批次增加两步 Graph 和奇数步 tail Graph，混合单步调用时自动回退普通 stream。</td><td>7 步对象 API Graph 输出与 CLI 逐字节一致，混合调用回退也与 CLI 一致。没有把这个接口回归写成新的 speedup。</td><td class="ok">A100 bitwise 通过</td></tr>
 <tr><td>最终目标</td><td>完整 fdtdx 对象接口，数学等价的纯 C++/CUDA runtime，50–100 倍性能提升。</td><td>当前正式优化约 1.71 倍，尚未达到目标。</td><td class="pending">进行中</td></tr>
 </tbody></table>
 
-<div class="grid"><div class="card"><div class="metric">1.709×</div><div class="label">z-profile + material ID 相对通用 kernel 的平均 kernel speedup</div></div><div class="card"><div class="metric">0.46%</div><div class="label">CUDA Graph 在已优化路径上的额外提升</div></div><div class="card"><div class="metric">3,840,000</div><div class="label">M 输入的网格单元数量，80 × 80 × 600</div></div><div class="card"><div class="metric">16,784</div><div class="label">M 输入的时间步数量</div></div></div>
+<div class="grid"><div class="card"><div class="metric">1.71×</div><div class="label">z-profile + material ID 相对通用 kernel 的平均 kernel speedup</div></div><div class="card"><div class="metric">0.46%</div><div class="label">CUDA Graph 在已优化路径上的额外提升</div></div><div class="card"><div class="metric">3,840,000</div><div class="label">M 输入的网格单元数量，80 × 80 × 600</div></div><div class="card"><div class="metric">16,784</div><div class="label">M 输入的时间步数量</div></div></div>
 
 <h2>算法和计算方式</h2>
 <p>fdtdx 使用 Yee 网格离散 Maxwell 方程。每个网格单元保存三个电场分量和三个磁场分量。每个时间步先用当前 H 计算新的 E，再用新的 E 计算新的 H。CPML 在边界区域保存六组辅助量，用来吸收离开计算域的波。</p>
