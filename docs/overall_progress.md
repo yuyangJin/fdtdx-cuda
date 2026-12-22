@@ -81,10 +81,20 @@ component-major 数组，并使用 pack/unpack 交换 component-major halo。
 | 4,096 | bitwise passed | bitwise passed | passed |
 | 16,784 | bitwise passed | bitwise passed | passed |
 
-这条路径每个 GPU 都启动完整 global-q 网格，并在 kernel 内跳过非本域平面，
+初始版本每个 GPU 都启动完整 global-q 网格，并在 kernel 内跳过非本域平面，
 因此它证明了 source 场景的浮点一致性和 halo 方案，暂时没有代表高性能多 GPU
-实现。后续生产优化需要在保留这个精度回归的前提下减少无效线程，同时继续验证
-逐位一致性。修复 constant memory 后重新测试了只启动本域 q 的局部 kernel，
+实现。随后加入了 compact block 映射。每个 GPU 只启动自己拥有的 z block，
+同时保留全局 q 到局部地址的明确映射。该版本仍然逐位通过完整 M 长序列。
+
+在 A100 上，source 测例的 kernel 加通信 wall time 如下。
+
+| 步数 | full global-q | compact block | 变化 | 精度 |
+|---:|---:|---:|---:|---|
+| 128 | 270.669 ms | 263.189 ms | 1.03 倍 | E/H bitwise passed |
+| 1,024 | 1,080.322 ms | 1,045.173 ms | 1.03 倍 | E/H bitwise passed |
+| 16,784 | 14,257.742 ms | 14,025.488 ms | 1.02 倍 | E/H bitwise passed |
+
+这个收益主要来自减少非本域线程，整体增益受到当前同步 halo 实现限制。修复 constant memory 后重新测试了只启动本域 q 的局部 kernel，
 它的差异已经从较大的错误缩小到约 `1e-45` 的非规格化数，但在 64--128 步仍
 不能逐位通过，因此没有提升为生产路径。
 
