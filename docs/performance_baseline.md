@@ -23,6 +23,25 @@ srun -N1 -n1 -p octave --gres=gpu:a100:2 \
   source scripts/load_env.sh && tests/benchmark_polarizations.sh m'
 ```
 
+## native M 时间块参数复核
+
+在同一张 `octave` A100 上对 native M 的 plane-layout 做了 1,000 步参数扫描。
+每个参数至少运行两次，首轮冷启动单独观察，正式比较采用稳定轮次。结果如下：
+
+| slab width | depth | 稳定 kernel 时间 | 结论 |
+|---:|---:|---:|---|
+| 64 | 24 | 0.15954 s | 次优 |
+| 80 | 24 | 0.16291 s | 低于默认配置 |
+| 80 | 32 | **0.15025 s** | 当前最优 |
+| 80 | 39 | 0.16245 s | 过深后变慢 |
+| 128 | 32 | 0.16712 s | 变慢 |
+| 128 | 48 | 0.16804 s | 变慢 |
+
+因此正式 native M 配置继续使用 `width=80 depth=32`。另外评估了把完整横向
+plane 的三个分量放入 shared memory，以减少 x/y 邻居读取。三次稳定测量约为
+0.15025 s，对照直接全局读取约为 0.15032 s，差异低于测量波动，且增加同步和
+shared-memory 占用，未纳入正式代码。
+
 ## 测试条件
 
 - GPU：NVIDIA A100
