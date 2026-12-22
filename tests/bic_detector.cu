@@ -8,10 +8,11 @@ int main(int argc, char** argv) {
   const bool planes = layout != "xyz";
   if ((side != 40 && side != 80) || steps <= 0 || first < 0) return 2;
   const int area = side*side;
-  std::vector<float> data(6*area), field(data.size());
+  const bool varying = layout == "batch";
+  std::vector<float> data(6*area*(varying ? steps : 1)), field(data.size());
   std::ifstream in(prefix+".in",std::ios::binary);
   if (!in.read((char*)data.data(),data.size()*sizeof(float))) return 1;
-  for (int q=0; q<6*area; ++q)
+  for (size_t q=0; q<data.size(); ++q)
     field[planes ? q/(2*area)*2*area + q%2*area + q/2%area : q] = data[q];
   float *device_e, *out, *times, *omega;
   const auto freq = bic::angular_frequencies();
@@ -26,7 +27,26 @@ int main(int argc, char** argv) {
   const float dt = float(.99/std::sqrt(3.)*(400.e-9/side)/pillar::speed);
   bic::timestamps<<<(steps+127)/128,128>>>(times,dt,first,steps);
   CUDA_OK(cudaGetLastError());
-  if (std::string(argv[5]) == "uniform") {
+  if (varying) {
+    const int depth = side == 40 ? 32 : 24;
+    float *samples, *partial;
+    CUDA_OK(cudaMalloc(&samples,2*depth*area*sizeof(float)));
+    CUDA_OK(cudaMalloc(&partial,depth*sizeof(result)));
+    for (int base=0; base<steps; base+=depth) {
+      const int count = std::min(depth,steps-base);
+      for (int t=0; t<count; ++t) {
+        const float* e = device_e+6*area*(base+t);
+        const dim3 blocks((area+127)/128,2);
+        if (side == 40) bic::snapshot<40><<<blocks,128>>>(e,samples,0,2,t);
+        else bic::snapshot<80><<<blocks,128>>>(e,samples,0,2,t);
+        CUDA_OK(cudaGetLastError());
+      }
+      if (side == 40) CUDA_OK(bic::finish_batch<40>(samples,partial,out,times,omega,base,count,nullptr));
+      else CUDA_OK(bic::finish_batch<80>(samples,partial,out,times,omega,base,count,nullptr));
+    }
+    CUDA_OK(cudaFree(samples));
+    CUDA_OK(cudaFree(partial));
+  } else if (layout == "uniform") {
     float* trace;
     float2* tile;
     CUDA_OK(cudaMalloc(&trace,steps*sizeof(float)));

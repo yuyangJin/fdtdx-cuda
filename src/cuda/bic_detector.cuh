@@ -22,16 +22,40 @@ __global__ void timestamps(float* times, float dt, int first, int steps) {
   if (t < steps) times[t] = float(t+first)*dt;
 }
 
+// One sample per transverse point and component, before either E plane changes.
+template<int Side>
+__global__ void snapshot(const float* field, float* samples, int z, int nz, int local) {
+  constexpr int area = Side*Side;
+  const int p = blockIdx.x*blockDim.x + threadIdx.x, component = blockIdx.y;
+  if (p >= area) return;
+  field += (component*nz+z)*area;
+  const int prev = component ? (p%Side ? p-1 : p+Side-1)
+                             : (p>=Side ? p-Side : p+area-Side);
+  samples[(2*local+component)*area+p] = detector_sample(field,p,prev,z,nz,area);
+}
+
+__global__ void accumulate_steps(const float* partial, float* output, int count) {
+  const int q = blockIdx.x*blockDim.x+threadIdx.x;
+  if (q >= output_floats) return;
+  float value = output[q];
+  for (int t=0; t<count; ++t) value += partial[t*output_floats+q];
+  output[q] = value;
+}
+
 // Each block shares one interpolation across adjacent wavelengths. Keep the
 // original per-lane sequence of multiply/add operations and both shuffle trees.
-template<int Side, int Group>
+template<int Side, int Group, bool Batch = false>
 __global__ void grouped_plane(const float* field, float* out, const float* times,
                               const float* omega, int z, int nz, int step) {
   static_assert(waves % Group == 0);
   constexpr int area = Side*Side, threads = Side == 40 ? 128 : 416;
   __shared__ float2 sums[Group][threads/32];
   const int tid = threadIdx.x, component = blockIdx.x, first = blockIdx.y*Group;
-  field += (component*nz + z)*area;
+  if (Batch) {
+    step += blockIdx.z;
+    field += (2*blockIdx.z+component)*area;
+    out += blockIdx.z*output_floats;
+  } else field += (component*nz + z)*area;
   float2 phase[Group], acc[Group] = {};
   #pragma unroll
   for (int w=0; w<Group; ++w)
@@ -42,7 +66,7 @@ __global__ void grouped_plane(const float* field, float* out, const float* times
     if (p < area) {
       const int prev = component ? (p%Side ? p-1 : p+Side-1)
                                  : (p>=Side ? p-Side : p+area-Side);
-      const float v = detector_sample(field,p,prev,z,nz,area);
+      const float v = Batch ? field[p] : detector_sample(field,p,prev,z,nz,area);
       #pragma unroll
       for (int w=0; w<Group; ++w) {
         acc[w].x += v*phase[w].x;
@@ -62,11 +86,28 @@ __global__ void grouped_plane(const float* field, float* out, const float* times
       float2 sum = sum_complex_warp(tid < threads/32 ? sums[w][tid] : make_float2(0,0));
       if (tid == 0) {
         const int q = 4*(first+w)+2*component;
-        out[q] += sum.x*(1.f/area);
-        out[q+1] += sum.y*(1.f/area);
+        if (Batch) {
+          out[q] = sum.x*(1.f/area);
+          out[q+1] = sum.y*(1.f/area);
+        } else {
+          out[q] += sum.x*(1.f/area);
+          out[q+1] += sum.y*(1.f/area);
+        }
       }
     }
   }
+}
+
+template<int Side, int Group = 3>
+inline cudaError_t finish_batch(const float* samples, float* partial, float* output,
+                                const float* times, const float* omega, int base,
+                                int count, cudaStream_t stream) {
+  constexpr int threads = Side == 40 ? 128 : 416;
+  grouped_plane<Side,Group,true><<<dim3(2,waves/Group,count),threads,0,stream>>>(
+      samples,partial,times,omega,0,0,base);
+  if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
+  accumulate_steps<<<(output_floats+127)/128,128,0,stream>>>(partial,output,count);
+  return cudaGetLastError();
 }
 
 template<int Group>

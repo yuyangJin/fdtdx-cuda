@@ -486,6 +486,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   float* d_omega = nullptr;
   const size_t phasor_size = spectrum ? bic::output_floats : 4;
   int detector_blocks = (plane + 255) / 256;
+  const bool batch_spectrum = spectrum && !uniform && planes && !scalar_spectrum;
+  if (batch_spectrum) {
+    CUDA_OK(alloc(&drecord,2ull*plane*depth*nf));
+    CUDA_OK(alloc(&dpartial,size_t(bic::output_floats)*depth*nf));
+  }
   if (have_detector) {
     CUDA_OK(alloc(&dphase,phase.size()*nf)); CUDA_OK(cudaMemcpy(dphase,phase.data(),phase.size()*nf,cudaMemcpyHostToDevice));
     CUDA_OK(cudaMalloc(&dphasor,phasor_size*nf));
@@ -681,10 +686,18 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (monitor_z >= e0 && monitor_z < e1) {
-            measure_plane(step);
+            if (batch_spectrum) {
+              const dim3 capture((plane+127)/128,2);
+              if (small) bic::snapshot<40><<<capture,128,0,stream>>>(dE,drecord,monitor_z,nz,t);
+              else bic::snapshot<80><<<capture,128,0,stream>>>(dE,drecord,monitor_z,nz,t);
+            } else measure_plane(step);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
         }
+      }
+      if (batch_spectrum) {
+        if (small) return bic::finish_batch<40>(drecord,dpartial,dphasor,dphase,d_omega,base,count,stream);
+        return bic::finish_batch<80>(drecord,dpartial,dphasor,dphase,d_omega,base,count,stream);
       }
       return cudaSuccess;
     };

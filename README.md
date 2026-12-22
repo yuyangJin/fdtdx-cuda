@@ -484,13 +484,25 @@ BIC_PAIR=1 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 tests/benchmar
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_pair_fields.py y -9.5
 ```
 
-### 双条探测器同时计算三个波长
+### 双条探测器按时间分批计算 351 个波长
 
 双条的默认横截面布局把 351 个波长分成 117 组，每个线程块处理一个
-电场分量和三个相邻波长。四点插值可以共用，每个频率的乘法、空间求和
-以及时间累加仍然独立。空基底和纵向布局沿用原算法。单独运行
+电场分量、一个时刻和三个相邻波长。先保存每步两个分量的插值结果，
+S 每 32 步、M 每 24 步并行计算所有波长，每个频率先做空间求和，再
+按原步序累加。每批最后一步之后可以复用缓冲区，尾批只读有效时刻。空基底和纵向布局沿用原算法。单独运行
 `--bic-s` 或 `--bic-m` 时可附加 `--scalar-spectrum` 使用每个
 线程块只处理一个波长的旧版。见[物理与并行示意](docs/bic_material.html)。
+
+以下脚本分别检查随时间变化的随机输入、图重放边界和新旧完整任务耗时。
+最后一条需要保留 #77 的可执行文件。可将 s 改为 m。
+
+```bash
+source scripts/load_env.sh
+make build/bic_detector build/fdtd_step_kernel
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_bic_batches.py
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_bic_batch_edges.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/benchmark_bic_batches.sh s build/v77/base77
+```
 
 以下命令依次生成并核对原版随机场参考，复测不同分组的 GPU 耗时，
 交替测量新旧双条实现，并测量单进程完整光谱。双条全程验证需要上文
