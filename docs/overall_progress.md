@@ -128,7 +128,8 @@ stack frame 为 0，spill stores 和 spill loads 均为 0。pack kernel 使用 8
 | 16,784 | 13,111.237 ms | 12,341.323 ms | 11,297.203 ms | E/H bitwise passed |
 
 plane-major async 在完整 M 长序列上约比 component-major async 快 1.16 倍。
-该结果仍属于多 GPU 原型，尚未接入生产 CLI。
+该 kernel 的 E/H 版本在 A100 `sm_80` 上均使用 32 个寄存器，没有 spill。该结果
+仍属于多 GPU 原型，尚未接入生产 CLI。
 
 ## 已测试但没有纳入正式代码的方案
 
