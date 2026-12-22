@@ -16,6 +16,6 @@ export JAX_PLATFORMS=cuda JAX_ENABLE_X64=false
 time python "$tmp/bench_fdtdx.py" --case "${size^^}"
 ref="$tmp/results/fdtdx_${size^^}.json"
 for i in 1 2 3; do
-  time build/fdtd_step_kernel "--pillar-response-$size" "$tmp/sample"
+  time "${FDTD_BUILD_DIR:-build}/fdtd_step_kernel" "--pillar-response-$size" "$tmp/sample" "${@:2}"
   python tests/check_pillar_response.py compare "$ref" "$tmp/sample"
 done

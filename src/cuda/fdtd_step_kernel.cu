@@ -14,7 +14,7 @@
 #include "fdtdx_cuda/pillar_response.hpp"
 
 static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spectrum_out = nullptr,
-                    fdtdx_cuda::PillarPhasor* pillar_out = nullptr) {
+                    fdtdx_cuda::PillarPhasor* pillar_out = nullptr, bool save_fields = true) {
   bool gaussian = false;
   int src_z = -1;
   double dx = 0, wavelength = 0, bandwidth = 0;
@@ -569,7 +569,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     return cudaGetLastError();
   };
   float* expanded = nullptr;
-  if (xl) CUDA_OK(alloc(&expanded, supercell::values*nf));
+  if (xl && save_fields) CUDA_OK(alloc(&expanded, supercell::values*nf));
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0, stream));
   cudaGraphExec_t graph_pair_exec = nullptr, graph_tail_exec = nullptr, batch_exec = nullptr;
   auto capture_graph = [&](int graph_steps, cudaGraphExec_t* executable) -> cudaError_t {
@@ -620,7 +620,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     } else if (pol) bic::advance_empty<true><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
     else bic::advance_empty<false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
     CUDA_OK(cudaGetLastError());
-    bic::expand_empty<<<(n+255)/256,256,0,stream>>>(line,n,nz,pol,dE,dH,dpE,dpH);
+    if (save_fields) bic::expand_empty<<<(n+255)/256,256,0,stream>>>(line,n,nz,pol,dE,dH,dpE,dpH);
     CUDA_OK(cudaGetLastError());
     if (!spectrum) {
       if (xl) bic::empty_pillar_phasor<true,true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
@@ -754,7 +754,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       CUDA_OK(cudaGetLastError());
     }
   }
-  if (xl) {
+  if (xl && save_fields) {
     supercell::expand<<<(supercell::values+255)/256,256,0,stream>>>(expanded,dE,dH,dpE,dpH);
     CUDA_OK(cudaGetLastError());
   }
@@ -809,59 +809,61 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     to.write((char*)metadata, sizeof(metadata));
     to.write((char*)trace.data(), trace.size() * nf);
   }
-  // Stream the final state once, in the same component order as write_state.
-  // XL already has all components in the expanded device array.
-  const Header shape = xl ? Header{supercell::width, supercell::width, supercell::nz} : h;
-  std::ofstream out(positional[1], std::ios::binary);
-  out.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
-  std::vector<float> buffer(std::min<size_t>(1u << 22, 6ull*n));
-  double transfer_s = 0, write_s = 0;
-  auto emit = [&](const float* device, size_t count) -> bool {
-    using Clock = std::chrono::steady_clock;
-    for (size_t base = 0; base < count; base += buffer.size()) {
-      if (!out) return false;
-      size_t bytes = std::min(buffer.size(), count-base)*nf;
-      auto start = Clock::now();
-      auto rc = cudaMemcpy(buffer.data(), device+base, bytes, cudaMemcpyDeviceToHost);
-      if (rc != cudaSuccess) {
-        std::fprintf(stderr, "state transfer: %s\n", cudaGetErrorString(rc));
-        return false;
+  if (save_fields) {
+    // Stream the final state once, in the same component order as write_state.
+    // XL already has all components in the expanded device array.
+    const Header shape = xl ? Header{supercell::width, supercell::width, supercell::nz} : h;
+    std::ofstream out(positional[1], std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
+    std::vector<float> buffer(std::min<size_t>(1u << 22, 6ull*n));
+    double transfer_s = 0, write_s = 0;
+    auto emit = [&](const float* device, size_t count) -> bool {
+      using Clock = std::chrono::steady_clock;
+      for (size_t base = 0; base < count; base += buffer.size()) {
+        if (!out) return false;
+        size_t bytes = std::min(buffer.size(), count-base)*nf;
+        auto start = Clock::now();
+        auto rc = cudaMemcpy(buffer.data(), device+base, bytes, cudaMemcpyDeviceToHost);
+        if (rc != cudaSuccess) {
+          std::fprintf(stderr, "state transfer: %s\n", cudaGetErrorString(rc));
+          return false;
+        }
+        auto copied = Clock::now();
+        out.write(reinterpret_cast<const char*>(buffer.data()), bytes);
+        transfer_s += std::chrono::duration<double>(copied-start).count();
+        write_s += std::chrono::duration<double>(Clock::now()-copied).count();
       }
-      auto copied = Clock::now();
-      out.write(reinterpret_cast<const char*>(buffer.data()), bytes);
-      transfer_s += std::chrono::duration<double>(copied-start).count();
-      write_s += std::chrono::duration<double>(Clock::now()-copied).count();
+      return bool(out);
+    };
+    double restore_s = 0;
+    float* scratch = nullptr;
+    if (planes) CUDA_OK(cudaMalloc(&scratch,n*nf));
+    auto write_components = [&](const float* data, int count) {
+      if (!planes) return emit(data, count*size_t(n));
+      for (int i=0; i<count; ++i) {
+        auto start = std::chrono::steady_clock::now();
+        time_block::restore<<<(n+255)/256,256>>>(scratch,data+i*n,plane,nz);
+        if (cudaGetLastError()!=cudaSuccess || cudaStreamSynchronize(nullptr)!=cudaSuccess) return false;
+        restore_s += std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+        if (!emit(scratch,n)) return false;
+      }
+      return true;
+    };
+    bool written = xl ? emit(expanded, supercell::values)
+                      : write_components(dE,3) && write_components(dH,3) &&
+                        write_components(dpE,6) && write_components(dpH,6);
+    if (scratch) {
+      std::fprintf(stderr,"state_restore_s %.9f\n",restore_s);
+      CUDA_OK(cudaFree(scratch));
     }
-    return bool(out);
-  };
-  double restore_s = 0;
-  float* scratch = nullptr;
-  if (planes) CUDA_OK(cudaMalloc(&scratch,n*nf));
-  auto write_components = [&](const float* data, int count) {
-    if (!planes) return emit(data, count*size_t(n));
-    for (int i=0; i<count; ++i) {
-      auto start = std::chrono::steady_clock::now();
-      time_block::restore<<<(n+255)/256,256>>>(scratch,data+i*n,plane,nz);
-      if (cudaGetLastError()!=cudaSuccess || cudaStreamSynchronize(nullptr)!=cudaSuccess) return false;
-      restore_s += std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-      if (!emit(scratch,n)) return false;
+    out.close();
+    if (xl) CUDA_OK(cudaFree(expanded));
+    if (!written || !out) {
+      std::fprintf(stderr, "failed to write state %s\n", positional[1]);
+      return 1;
     }
-    return true;
-  };
-  bool written = xl ? emit(expanded, supercell::values)
-                    : write_components(dE,3) && write_components(dH,3) &&
-                      write_components(dpE,6) && write_components(dpH,6);
-  if (scratch) {
-    std::fprintf(stderr,"state_restore_s %.9f\n",restore_s);
-    CUDA_OK(cudaFree(scratch));
+    std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
   }
-  out.close();
-  if (xl) CUDA_OK(cudaFree(expanded));
-  if (!written || !out) {
-    std::fprintf(stderr, "failed to write state %s\n", positional[1]);
-    return 1;
-  }
-  std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
   if (uniform) {
     CUDA_OK(cudaFree(line)); CUDA_OK(cudaFree(samples)); CUDA_OK(cudaFree(wave_tile));
   }
@@ -872,9 +874,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
 }
 
 static int run_pillar_response(int argc, char** argv, const char* mode) {
+  const bool save_fields = argc < 4 || std::strcmp(argv[argc-1],"--no-fields") != 0;
+  if (!save_fields) --argc;
   if ((argc != 3 && argc != 6) || !*argv[2] ||
       (argc == 6 && std::strcmp(argv[3],"--width-nm"))) {
-    std::fprintf(stderr,"usage: %s %s prefix [--width-nm X Y]\n",argv[0],argv[1]);
+    std::fprintf(stderr,"usage: %s %s prefix [--width-nm X Y] [--no-fields]\n",argv[0],argv[1]);
     return 1;
   }
   const std::string prefix(argv[2]);
@@ -886,7 +890,8 @@ static int run_pillar_response(int argc, char** argv, const char* mode) {
                           argc == 6 ? argv[4] : nullptr,argc == 6 ? argv[5] : nullptr};
     const char* reference[] = {argv[0],mode,bare.c_str(),pol,"--empty"};
     fdtdx_cuda::PillarPhasor pillar{}, empty{};
-    if (simulate(argc+1,args,nullptr,&pillar) || simulate(5,reference,nullptr,&empty)) return 1;
+    if (simulate(argc+1,args,nullptr,&pillar,save_fields) ||
+        simulate(5,reference,nullptr,&empty,save_fields)) return 1;
     if (!fdtdx_cuda::pillar_response(pillar,empty,i,responses[i])) {
       std::fprintf(stderr,"invalid reference or nonfinite response for %s\n",pol);
       return 1;

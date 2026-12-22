@@ -4,9 +4,23 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–74</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–75</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
-<h2>完整任务 · 空基底只推进一列后的实测</h2>
+<h2>总览 · 只需要透射率和相位时</h2>
+<table><tr><th>双偏振完整任务</th><th>未修改的 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
+<tr><td>S · 10 nm</td><td>36.643 秒</td><td>0.703 秒</td><td>52.12 倍</td></tr>
+<tr><td>S · 同样输入复测</td><td>46.819 秒</td><td>0.697 秒</td><td>67.17 倍</td></tr>
+<tr><td>M · 5 nm</td><td>221.924 秒</td><td>5.610 秒</td><td>39.56 倍</td></tr></table>
+<p>光沿两个互相垂直的方向振动。每个方向都要分别计算有柱和无柱时透过的光，四次仿真合起来得到六项指标。表中每行用同一张 A100，原版运行一次，包含启动和即时编译，预编译 CUDA 启动三次取中位数。六项指标逐位相同。S 的两次原版耗时相差约 10 秒，不能把最高比值推广到其他规模。</p>
+<p>两种实现都输出六项指标，CUDA 另保留四份探测器复振幅。使用 <code>--no-fields</code> 跳过保存每个位置的电磁场。L、XL 已验证完整计算的精度，原版没有同口径的完整计时。</p>
+<h2>保留每个位置的电磁场要多花多久？</h2>
+<table><tr><th>同一 CUDA 程序</th><th>保存全场</th><th>跳过全场</th><th>节省时间</th></tr>
+<tr><td>S</td><td>0.847 秒</td><td>0.689 秒</td><td>0.158 秒</td></tr>
+<tr><td>M</td><td>6.536 秒</td><td>5.581 秒</td><td>0.955 秒</td></tr>
+<tr><td>L · 2.5 nm</td><td>90.843 秒</td><td>84.711 秒</td><td>6.132 秒</td></tr>
+<tr><td>XL · 8×8 周期</td><td>9.090 秒</td><td>1.062 秒</td><td>8.028 秒</td></tr></table>
+<p>每行在同一卡上交替运行两种模式，L 各一次，其余各三次取中位数。L 和 XL 都要保存 8.85 GB 的场数据。L 的细网格需要大量计算，XL 可以利用重复结构只模拟一个周期，保存全场时才展开到全部 64 个周期。省去展开、回传和写盘对 XL 的影响最大。</p>
+<h2>历史对照 · 保存全场时的完整任务</h2>
 <table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 首次</td><td>35.566 秒</td><td>1.243 秒</td><td>28.61 倍</td></tr>
 <tr><td>S · 复测</td><td>37.245 秒</td><td>0.875 秒</td><td>42.57 倍</td></tr>

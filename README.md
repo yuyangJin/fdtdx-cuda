@@ -530,7 +530,7 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --pill
 ```
 
 可换成 `--pillar-response-m`、`--pillar-response-l` 或 `--pillar-response-xl`。
-可追加 `--width-nm 203.75 117.5`。输出前缀需指向已有目录，L 和 XL 各需约
+可追加 `--width-nm 203.75 117.5`。输出前缀需指向已有目录，默认 L 和 XL 各需约
 8.85 GB 输出空间。文件名末尾的 `.x`、`.y` 表示入射偏振，`.empty` 表示
 空基底。四个状态文件各有同名附加 `.phasor` 的探测器文件。
 `build/response.json` 的 `result.x` 和 `result.y` 分别包含以下数值。
@@ -540,6 +540,16 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --pill
 | T_rel | 有柱与空基底的同偏振复振幅之比的模平方 |
 | phase_rad | 上述复数比值的相位，单位为弧度 |
 | cross_rel | 有柱时正交偏振复振幅除以空基底同偏振复振幅，再取模平方 |
+
+只需要上述指标时，将 `--no-fields` 放在双偏振命令末尾，保留四份
+`.phasor` 和 JSON，跳过四份全场的回传和写盘。该选项不会删除同名前缀
+下以前的全场文件。需要逐点检查电磁场时使用默认模式。
+
+```bash
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G build/fdtd_step_kernel --pillar-response-xl build/metrics --no-fields
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c4 tests/check_no_fields.sh xl
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G -c4 tests/benchmark_pillar_response.sh m --no-fields
+```
 
 只用预编译的 C++/CUDA 求解器即可生成全部结果。验证用的原始 HOLO
 脚本在临时目录中运行，不改写原报告数据。
