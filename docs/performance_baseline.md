@@ -1,5 +1,28 @@
 # 当前性能基线
 
+## 双 GPU 偏振并发
+
+M 规模的 x 偏振和 y 偏振是两个彼此独立的 FDTD 仿真。`--dual-gpu` 将它们
+分别绑定到两张 A100，并由两个 host 线程同时提交，仿真内部没有跨 GPU 的
+场数据交换。它提升的是一次同时计算两种偏振时的工作流吞吐，不代表单个偏振
+的 kernel 变快。
+
+2026-12-23 在 `octave` 分区两张 NVIDIA A100-PCIE-40GB 上复测，输入为完整
+M 规模、16,784 步、3,840,000 个网格单元，均使用 `--no-fields`。单卡顺序执行
+两种偏振的 wall time 为 5.37–5.39 s，双卡并发为 3.15–3.23 s，三次双卡
+运行的代表均值约 3.20 s，因此工作流加速约 **1.68×**（约 40% wall-time
+降低）。单个偏振 kernel 仍约 2.5 s。
+
+双卡输出与同一作业内的单卡顺序输出逐文件比较，`x/y` 的场和 phasor 文件以及
+最终 JSON 均 `array_equal/cmp` 通过。该测试同时与未修改 fdtdx 0.6.2 的结果
+逐元素一致。复现命令为：
+
+```bash
+srun -N1 -n1 -p octave --gres=gpu:a100:2 \
+  bash -lc 'cd /home/jinyuyang/PACMAN_PROJECT/thuscc/fdtdx-cuda && \
+  source scripts/load_env.sh && tests/benchmark_polarizations.sh m'
+```
+
 ## 测试条件
 
 - GPU：NVIDIA A100
