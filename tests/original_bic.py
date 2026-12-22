@@ -7,7 +7,7 @@ from common import BIC, bic_fraction, bic_wavelengths
 from bench_bic_fdtdx import build as holo_build
 
 
-def context(side, **kwargs):
+def context(side, pol="x", **kwargs):
     b = BIC["structure"]
     saved, layout = S.copy(), LAY.copy()
     try:
@@ -15,7 +15,7 @@ def context(side, **kwargs):
                  k_pillar=0., n_substrate=b["n_substrate"], period_nm=b["period_nm"],
                  wavelength_nm=b["wavelength_center_nm"])
         LAY.update(BIC["fdtd_layout_nm"])
-        return build(400/side, 1, "x", wavelengths_nm=bic_wavelengths(), **kwargs)
+        return build(400/side, 1, pol, wavelengths_nm=bic_wavelengths(), **kwargs)
     finally:
         S.update(saved)
         LAY.update(layout)

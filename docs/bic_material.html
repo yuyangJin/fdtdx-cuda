@@ -9,12 +9,13 @@ svg,canvas{display:block;width:100%;aspect-ratio:1;background:#eaf5fc;outline:1p
 canvas{image-rendering:pixelated}input{width:45%;accent-color:#08736f}figcaption{font-size:15px}
 </style>
 <h1>哪些波长最难穿过这对介质条？</h1>
-<table><tr><th>同一张 A100 上的完整 CUDA 仿真</th><th>空基底</th><th>双介质条</th><th>两次合计</th><th>透射最低的采样波长</th></tr>
-<tr><td>S · 每格 10 nm，104900 步</td><td>4.690 秒</td><td>4.578 秒</td><td>9.268 秒</td><td>630.4 nm</td></tr>
-<tr><td>M · 每格 5 nm，209800 步</td><td>33.955 秒</td><td>34.407 秒</td><td>68.362 秒</td><td>631.1 nm</td></tr></table>
-<p>作业 334109，每项一次。计时包含进程启动、材料建模、场更新、探测、写出全部场与复振幅，不含编译和另行导出 CSV。两次仿真使用同一个光脉冲。先测只有基底时的透射光，再测加上介质条后的透射光。对每个波长，把后一次的电场复振幅除以前一次，再取模平方，得到相对透射率。数值超过 1 表示比空基底透过更多光。</p>
-<p>与原始 fdtdx 核对时，每种网格分别比较空基底和双条结构的 702 个复振幅，再比较 351 个相对透射率。所有数值均逐字节相同。S 的双条结构还核对了最终时刻全部场，M 的全部场核对到第 2049 步。两条曲线之间的差异来自网格分辨率。</p>
-<p><strong>从启动到导出 CSV，S 网格加速 10.43 倍。</strong>作业 334116 在同一张卡上独立重测。原始 fdtdx 运行一次用时 95.111 秒，含环境启动、包校验与即时编译。预编译 C++/CUDA 三次中位数为 9.118 秒，含两次仿真、最终场写出和 CSV 导出。M 的两次原版仿真分属不同作业，尚无同口径的完整耗时比。</p>
+<table><tr><th>从启动到导出 351 点透射率 CSV</th><th>原始 fdtdx</th><th>纯 C++/CUDA</th><th>加速比</th><th>最低采样点</th></tr>
+<tr><td>S · 10 nm，104900 步</td><td>94.741 秒</td><td>4.972 秒</td><td>19.05 倍</td><td>630.4 nm</td></tr>
+<tr><td>M · 5 nm，209800 步</td><td>分作业运行</td><td>35.172 秒</td><td>未比较</td><td>631.1 nm</td></tr></table>
+<p>作业 334127 在同一张 A100 上测量 S。原版运行一次，含进程启动、安装包校验、建模与即时编译。预编译 C++/CUDA 取三次中位数，还写出两份最终场。作业 334128 测量 M 一次。原版 M 的两次仿真分属不同作业，未作同口径比较。</p>
+<p>两次仿真使用同一个光脉冲。先测只有基底时的透射光，再测加上介质条后的透射光。对每个波长，把后一次的电场复振幅除以前一次，再取模平方，得到相对透射率。数值超过 1 表示比空基底透过更多光。</p>
+<p>与原始 fdtdx 核对时，每种网格分别比较空基底和双条结构的 702 个复振幅，再比较 351 个相对透射率。所有数值均逐字节相同。S 的双条结构还核对了最终时刻全部场，M 的空基底和双条全部场均已核对到第 104900 步。两条曲线之间的差异来自网格分辨率。</p>
+<p>这次只改变空基底的计算方法。作业 334124 在同一张卡上交替测量，空基底从启动到写出全部结果的中位数，S 从 4.559 秒降到 0.357 秒，M 从 33.687 秒降到 0.554 秒。双条部分仍需逐点求解。</p>
 <h2>透射谱 · x 偏振，倾角 12°</h2>
 <figure>
 <svg id="plot" style="aspect-ratio:960/390;background:white;outline:none" viewBox="0 0 960 390" role="img" aria-label="两种分辨率的相对透射谱，最低点相差 0.7 纳米">
@@ -25,6 +26,32 @@ canvas{image-rendering:pixelated}input{width:45%;accent-color:#08736f}figcaption
 <label>选择采样波长 <input type="range" min="0" max="350" value="161" id="sample"></label>
 <output id="readout"></output>
 <figcaption>波长间隔为 0.1 nm。最低采样点相差 0.7 nm，说明空间网格会影响结果。该位置没有经过共振曲线拟合。<a href="data/bic_s.csv">下载 S 数据</a> · <a href="data/bic_m.csv">下载 M 数据</a></figcaption></figure>
+<h2>空基底为什么只算一条竖线就够？</h2>
+<p>先看光还没有遇到介质条的参考实验。光垂直射入，横向是周期边界。任意平移一格，光源和材料都一样，初始场也同为零。每一步使用相同的邻居差分，因此这个关系会一直保持。电磁场只沿深度变化。右图加上介质条后，同一层会同时出现空气和介质，不能这样简化。</p>
+<figure>
+<svg style="aspect-ratio:960/372;outline:none;background:white" viewBox="0 0 960 372" role="img" aria-label="空基底上不同横向位置的光波剖面相同，双条结构上不同位置的材料和波形不同">
+<defs>
+<pattern id="mesh67" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#a5bbc5"/></pattern>
+<g id="cell67"><path fill="#eff8ff" d="M0 0H400V260H0Z"/><path fill="#b3d8e6" d="M0 160H400V260H0Z"/>
+<path d="M0 38H400" stroke="#c2541b" stroke-width="3"/><path d="M0 202H400" stroke="#20558a" stroke-width="3" stroke-dasharray="7 5"/>
+<path d="M100 4V28M200 4V28M300 4V28" stroke="#c2541b" stroke-width="3"/>
+<path d="M93 22L100 32L107 22M193 22L200 32L207 22M293 22L300 32L307 22" fill="#c2541b"/></g>
+<g id="profile67"><path d="M0 42V246" stroke="#6b8695" stroke-dasharray="3 4"/>
+<path d="M0 42q32 15 0 30t0 30t0 30t0 28q23 10 0 20t0 20t0 20t0 20" fill="none" stroke="#162e58" stroke-width="3"/></g>
+</defs>
+<g font-size="18" fill="#18314a"><text x="40" y="30">空基底 · 只需计算一列</text><text x="520" y="30">双介质条 · 仍需逐点计算</text>
+<g transform="translate(40 52)"><use href="#cell67"/><rect width="400" height="260" fill="url(#mesh67)"/>
+<rect x="80" y="40" width="40" height="210" fill="#ffbe4c" fill-opacity=".4"/>
+<use href="#profile67" x="100"/><use href="#profile67" x="200"/><use href="#profile67" x="300"/>
+<text x="20" y="290">同一深度，三处电场相同</text></g>
+<g transform="translate(520 52)"><use href="#cell67"/>
+<path fill="#65c2b0" d="M30 108h140v52H30zM230 108h140v52H230z"/>
+<rect width="400" height="260" fill="url(#mesh67)"/>
+<path d="M100 42V246M200 42V246M300 42V246" stroke="#6b8695" stroke-dasharray="3 4"/>
+<path d="M100 42q32 15 0 30t0 30q27 7 0 14t0 14t0 14t0 16q18 10 0 20t0 20t0 20t0 20M300 42q32 15 0 30t0 30q27 7 0 14t0 14t0 14t0 16q18 10 0 20t0 20t0 20t0 20" stroke="#162e58" stroke-width="3" fill="none"/>
+<use href="#profile67" x="200"/><text x="20" y="290">同一深度，条内与间隙的电场可不同</text></g></g>
+</svg><figcaption>纵截面示意。橙线表示光源，虚线表示探测面。深色曲线的横向偏移表示电场大小，波形为原理示意。上方的透射谱来自实际计算。</figcaption></figure>
+<p>一组 GPU 线程共同处理一条竖线，每个线程负责一个深度。电场和磁场每更新半步，整组同步一次。结束后把结果复制到所有横向位置。探测器仍按原版的浮点加法次序计算横向平均值，因此也保留了相同的舍入误差。</p>
 <h2>一次仿真如何同时观察 351 个波长？</h2>
 <p>中心波长为 632 nm 的短脉冲包含一段连续的波长。光穿过介质条后，探测器在基底里读取一张横截面。每一步都把各处的电场乘上对应频率的相位，算出横截面平均值，再按时间先后相加。每种波长的结果都包含振幅和相位。</p>
 <p>GPU 为每种波长的两个电场分量各分配一个线程块，共 702 块。不同波长可以独立处理。同一块内仍按原版的顺序相加，避免改变浮点舍入。M 只保存每步的时间和 351 个角频率，计算时再生成相位，无需存储 209800 × 351 个复数。</p>

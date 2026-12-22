@@ -1,4 +1,4 @@
-#include "bic_detector.cuh"
+#include "bic_empty.cuh"
 
 int main(int argc, char** argv) {
   if (argc != 6) return 2;
@@ -25,7 +25,25 @@ int main(int argc, char** argv) {
   const float dt = float(.99/std::sqrt(3.)*(400.e-9/side)/pillar::speed);
   bic::timestamps<<<(steps+127)/128,128>>>(times,dt,first,steps);
   CUDA_OK(cudaGetLastError());
-  for (int t=0;t<steps;++t) {
+  if (std::string(argv[5]) == "uniform") {
+    float* trace;
+    float2* tile;
+    CUDA_OK(cudaMalloc(&trace,steps*sizeof(float)));
+    CUDA_OK(cudaMalloc(&tile,steps*bic::waves*sizeof(float2)));
+    for (int pol=0;pol<2;++pol) {
+      float u=data[2*area*pol], v=data[2*area*pol+1];
+      std::vector<float> samples(steps,(u+u+v+v)*.25f);
+      CUDA_OK(cudaMemcpy(trace,samples.data(),steps*sizeof(float),cudaMemcpyHostToDevice));
+      int blocks = (steps*bic::waves+127)/128;
+      if (side == 40) bic::empty_phases<true><<<blocks,128>>>(trace,times,omega,tile,steps);
+      else bic::empty_phases<false><<<blocks,128>>>(trace,times,omega,tile,steps);
+      CUDA_OK(cudaGetLastError());
+      bic::accumulate_empty<<<(bic::waves+31)/32,32>>>(tile,out,steps,pol);
+      CUDA_OK(cudaGetLastError());
+    }
+    CUDA_OK(cudaFree(trace));
+    CUDA_OK(cudaFree(tile));
+  } else for (int t=0;t<steps;++t) {
     bic::sample(device_e,out,times,omega,0,side,2,t,planes,nullptr);
     CUDA_OK(cudaGetLastError());
   }

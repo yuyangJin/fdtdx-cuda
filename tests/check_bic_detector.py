@@ -5,7 +5,7 @@ from original_bic import context, jax, jnp, np, root
 from fdtdx.core.physics.curl import interpolate_fields
 
 
-def generate(side):
+def generate(side, uniform):
     det, config = context(side, detector_context=True)
     print(side, config.time_steps_total, config.time_step_duration, det.grid_slice)
     np.asarray(det._angular_frequencies).tofile(root/f"build/omega_{side}.bin")
@@ -25,7 +25,11 @@ def generate(side):
 
     for first, steps in cases(side):
         prefix = root/f"build/probe_{side}_{first}_{steps}"
+        if uniform:
+            prefix = prefix.with_suffix(".uniform")
         e = np.random.default_rng(63+first+steps).normal(size=(3,side,side,2)).astype(np.float32)
+        if uniform:
+            e[:] = e[:, :1, :1, :].copy()
         e.tofile(str(prefix)+".in")
         ref = np.asarray(measure(e, first, steps))
         ref.tofile(str(prefix)+".ref")
@@ -36,11 +40,13 @@ def cases(side):
     return [(0,1), (1,1), (0,19), (937,257), (104800 if side==40 else 209700,17)]
 
 
-def compare(side):
+def compare(side, uniform):
     ok = True
     for first, steps in cases(side):
         prefix = root/f"build/probe_{side}_{first}_{steps}"
-        for layout in ("xyz","zxy"):
+        if uniform:
+            prefix = prefix.with_suffix(".uniform")
+        for layout in (("uniform",) if uniform else ("xyz","zxy")):
             subprocess.run([root/"build/bic_detector", str(side), str(first), str(steps),
                             prefix, layout], check=True)
             for label, expected, actual in (
@@ -60,12 +66,13 @@ def compare(side):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("generate","compare","both"), default="both", nargs="?")
+    parser.add_argument("--uniform", action="store_true")
     args = parser.parse_args()
     good = True
     for side in (40,80):
         if args.mode != "compare":
-            generate(side)
+            generate(side, args.uniform)
         if args.mode != "generate":
-            good &= compare(side)
+            good &= compare(side, args.uniform)
     if not good:
         raise SystemExit(1)

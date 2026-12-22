@@ -400,3 +400,31 @@ done
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/run_bic.sh m
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_transmission.py 80
 ```
+
+### 空基底的横向平移对称性
+
+`--bic-s` 和 `--bic-m` 在指定 `--empty` 时默认只沿 z 推进一条网格线。
+适用条件为零初场、横向周期边界、正入射均匀平面波、材料只随深度改变。
+输出仍为完整 18 个分量和 351×2 个复振幅。加入 `--full-grid` 可使用
+原有三维求解器。显式选择时间分块、布局、缓冲或图重放选项也会走三维路径。
+有条结构不启用这个优化，倾角为零的两条结构同样要用三维网格。
+
+```bash
+source scripts/load_env.sh
+make -j2 build/fdtd_step_kernel build/bic_detector
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 python tests/check_bic_detector.py --uniform
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_bic_fields.py empty
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/benchmark_empty.sh
+```
+
+性能对比需先生成 S 和 M 的空基底光谱参考。以下脚本会自动用两次 srun
+生成 M 在第 104900、209800 步的完整状态，单次作业不超过 10 分钟。
+
+```bash
+for geometry in empty bars; do
+  tests/generate_bic_intervals.sh "$geometry"
+  for end in 104900 209800; do
+    srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_interval.py 80 "$geometry" "$end"
+  done
+done
+```

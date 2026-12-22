@@ -7,6 +7,7 @@
 #include "pillar.cuh"
 #include "bic.cuh"
 #include "bic_detector.cuh"
+#include "bic_empty.cuh"
 #include "supercell.cuh"
 #include "time_block.cuh"
 int main(int argc, char** argv) {
@@ -26,7 +27,7 @@ int main(int argc, char** argv) {
   const bool xl = argc > 1 && std::strcmp(argv[1], "--pillar-xl") == 0;
   const bool bic_s = argc > 1 && !std::strcmp(argv[1],"--bic-s");
   const bool spectrum = bic_s || (argc > 1 && !std::strcmp(argv[1],"--bic-m"));
-  bool empty = false, tilt_set = false;
+  bool empty = false, tilt_set = false, uniform = false, full_grid = false;
   double tilt = 12.;
   const bool small = xl || bic_s || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
@@ -57,6 +58,8 @@ int main(int argc, char** argv) {
       } else if ((option == "--plane-layout" || option == "--depth-layout") && !layout_set) {
         layout_set = true;
         planes = option == "--plane-layout";
+      } else if (spectrum && option == "--full-grid" && !full_grid) {
+        full_grid = true;
       } else if (spectrum && option == "--empty" && !empty && !tilt_set) {
         empty = true;
       } else if (spectrum && option == "--tilt-deg" && !empty && !tilt_set && i+1 < argc) {
@@ -86,15 +89,17 @@ int main(int argc, char** argv) {
                           (large && (width == 16 || width == 24 || width == 40 || width == 48)));
       } else valid = false;
     }
-    if (!valid || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty | --tilt-deg D] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+    if (!valid || (full_grid && !empty) || (width && buffer_set && !in_place)) {
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty [--full-grid] | --tilt-deg D] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
+    uniform = empty && !full_grid && !width && !buffer_set && !layout_set && !graph_set;
+    if (uniform) in_place = true;
     // An L plane holds four times as many samples as an M plane.
     // Use a thinner slab to leave room for the CPML history in L2.
     const int default_width = large ? 24 : 64;
     const int default_depth = large ? 11 : 24;
-    if (!width && !buffer_set && !small) {
+    if (!uniform && !width && !buffer_set && !small) {
       width = default_width;
       depth = default_depth;
     }
@@ -419,7 +424,9 @@ int main(int argc, char** argv) {
     CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH));
     CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
   }
-  if (native) {
+  if (uniform) {
+    std::fprintf(stderr,"uniform_substrate=true\n");
+  } else if (native) {
     CUDA_OK(cudaMalloc(&d_material_id, n));
     if (spectrum) {
       unsigned char* workspace = nullptr;
@@ -489,6 +496,14 @@ int main(int argc, char** argv) {
   // changes scheduling only and leaves all arithmetic unchanged.
   constexpr int threads = 128;
   int blocks=(n+threads-1)/threads;
+  constexpr int tile_steps = 4096;
+  float *line = nullptr, *samples = nullptr;
+  float2* wave_tile = nullptr;
+  if (uniform) {
+    CUDA_OK(cudaMalloc(&line,4*nz*nf));
+    CUDA_OK(cudaMalloc(&samples,steps*nf));
+    CUDA_OK(cudaMalloc(&wave_tile,std::min(steps,tile_steps)*bic::waves*sizeof(float2)));
+  }
   cudaStream_t stream = nullptr;
   CUDA_OK(cudaStreamCreate(&stream));
   auto write_checkpoint = [&](int step) -> bool {
@@ -562,7 +577,25 @@ int main(int argc, char** argv) {
     } else if (planes) plane_phasor_kernel<true><<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
     else plane_phasor_kernel<false><<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
   };
-  if (width) {
+  if (uniform) {
+    const int pol = argv[3][0] == 'y';
+    if (pol) bic::advance_empty<true><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+    else bic::advance_empty<false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+    CUDA_OK(cudaGetLastError());
+    bic::expand_empty<<<(n+255)/256,256,0,stream>>>(line,n,nz,pol,dE,dH,dpE,dpH);
+    CUDA_OK(cudaGetLastError());
+    for (int base=0; base<steps; base+=tile_steps) {
+      const int count = std::min(tile_steps,steps-base);
+      const int blocks = (count*bic::waves+127)/128;
+      if (small) bic::empty_phases<true><<<blocks,128,0,stream>>>(
+          samples+base,dphase+base,d_omega,wave_tile,count);
+      else bic::empty_phases<false><<<blocks,128,0,stream>>>(
+          samples+base,dphase+base,d_omega,wave_tile,count);
+      CUDA_OK(cudaGetLastError());
+      bic::accumulate_empty<<<(bic::waves+31)/32,32,0,stream>>>(wave_tile,dphasor,count,pol);
+      CUDA_OK(cudaGetLastError());
+    }
+  } else if (width) {
     // At local step t the E slab shifts down t planes. H shifts down
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
@@ -771,6 +804,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
+  if (uniform) {
+    CUDA_OK(cudaFree(line)); CUDA_OK(cudaFree(samples)); CUDA_OK(cudaFree(wave_tile));
+  }
   if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
