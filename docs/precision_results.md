@@ -1218,3 +1218,16 @@ CPML、source 和退化网格均为 `array_equal=True`、`max_abs=0`、`max_rel=
 serial detector 与 `--fast-detector` 自动 record 路径的状态文件和 phasor
 文件均逐字节相同。结果为 `array_equal=True`、`max_abs=0`、`max_rel=0`、
 `nonzero=0`。
+
+## #151 · native M 线程块调优后的结构化回归
+
+在提交 `3ab3aa6` 将 native M plane 线程块从 640 调为 320 后，使用 octave
+A100 运行 `STRUCTURED_ONLY=1 tests/run_precision_suite.sh`。该子集覆盖零场、
+冲击、极端值、有损和无损材料、x/y/z 退化网格、薄 z、checkerboard、稀疏场、
+ramp、sinusoid、C++ 生成的 CPML、point/uniform source、detector 和 CUDA Graph。
+
+所有状态比较都以未修改 fdtdx 0.6.2 为 reference。每个通过测例的 E、H、
+psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、`nonzero=0`。
+source+detector 对象 API、7 步 CUDA Graph odd-tail、detector serial/fast/record
+路径也逐字节通过。该回归证明线程分组改变没有引入边界、source、CPML 或 detector
+精度差异。
