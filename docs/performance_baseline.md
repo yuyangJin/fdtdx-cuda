@@ -1313,3 +1313,12 @@ CUDA 事件只计流内推进及探测。均排除初始化、磁盘 I/O 和编�
 在同一个 M 案例运行 128 步，sparse 与 dense 的完整状态逐字节相同。
 CUDA event 统计的场推进时间为 43.482 ms → 67.614 ms，约 1.55× kernel-only
 加速。该数字不包含初始化和文件 I/O，也不能代表完整端到端 50–100× 加速。
+
+## #92 · 缓存 z-profile 的各向同性材料系数
+
+在 #91 的 sparse CPML Stepper 上，`configure_profile()` 已确认三个电场方向
+在每个网格点使用同一个 `inv_eps`。原实现每个线程为 Ex、Ey、Ez 分别读取
+材料 ID 和材料表。#92 把该值读取一次并复用，curl 和浮点运算顺序保持不变。
+作业在 octave A100 上用完整 M case 运行 128 步，sparse kernel 中位数由
+42.63 ms 降到 40.02 ms，约 **1.06× kernel-only 加速**。初始化、状态回传和
+文件 I/O 未计入该数值。

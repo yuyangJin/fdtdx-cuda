@@ -1083,3 +1083,11 @@ max_abs=0、max_rel=0、nonzero=0。作业 334301 重跑 #89 的全部 24 组
 以及 128 步 M 案例。所有 E、H、psi_E、psi_H 和 detector 结果均为
 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。M 案例还将
 sparse 和强制 dense Stepper 输出逐字节比较，结果相同。
+
+## #92 · 各向同性材料系数缓存回归
+
+作业 58428 在 octave A100 上执行完整精度套件。随机、lossless/lossy、CPML、
+source、detector、退化网格、stream/graph 和 128 步 M 案例均以未修改 fdtdx
+0.6.2 为 reference。所有 E、H、psi_E、psi_H 与 detector 结果均为
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。M 案例的 sparse
+路径与强制 dense 路径也逐字节相同。非 z-profile 输入仍走原 dense 路径。

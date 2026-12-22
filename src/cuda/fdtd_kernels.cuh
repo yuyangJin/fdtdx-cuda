@@ -85,6 +85,15 @@ __device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, cons
   return inv_eps[component * n + q];
 }
 
+template <bool UseZProfile, ProfileStorage Storage>
+__device__ __forceinline__ float read_cached_inv_eps(const float* inv_eps,
+                                                      const unsigned char* material_id,
+                                                      int component, int q, int n,
+                                                      float cached) {
+  if constexpr (UseZProfile && Storage == ProfileStorage::PerInstance) return cached;
+  return read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, component, q, n);
+}
+
 template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
@@ -147,15 +156,22 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   auto increment = [=](float curl, float eps_inv) {
     return material_first ? (c * eps_inv) * curl : (c * curl) * eps_inv;
   };
-  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q), ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 0, q, n);
+  float cached_ie = 0.0f;
+  if constexpr (UseZProfile && Storage == ProfileStorage::PerInstance) {
+    // configure_profile() has proved that all three E directions share this
+    // isotropic material value at q. Read the compact material table once.
+    cached_ie = inv_eps[material_id[q]];
+  }
+  float se = read_sigma_e_profile<UseZProfile>(sigma_e, q),
+        ie = read_cached_inv_eps<UseZProfile, Storage>(inv_eps, material_id, 0, q, n, cached_ie);
   float f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   float ev = f0 * E[q] + increment(cx, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[q] = ev; if (src != nullptr && k == src_z) E_out[q] += src[(time_step*3+0)*plane + (plane == 1 ? 0 : i*ny+j)];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 1, q, n);
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, N+q); ie = read_cached_inv_eps<UseZProfile, Storage>(inv_eps, material_id, 1, q, n, cached_ie);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[N+q] + increment(cy, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[N+q] = ev; if (src != nullptr && k == src_z) E_out[N+q] += src[(time_step*3+1)*plane + (plane == 1 ? 0 : i*ny+j)];
-  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, 2, q, n);
+  se = read_sigma_e_profile<UseZProfile>(sigma_e, 2*N+q); ie = read_cached_inv_eps<UseZProfile, Storage>(inv_eps, material_id, 2, q, n, cached_ie);
   f0 = 1.0f - c * se * eta0 * ie / 2.0f;
   ev = f0 * E[2*N+q] + increment(cz, ie); if (se != 0.0f) ev = ev / (1.0f + c * se * eta0 * ie / 2.0f);
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
