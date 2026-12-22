@@ -346,3 +346,24 @@ S 参考的 SHA256 分别为
 `41dbb32762a20ec6c7666862c97d5f1e0f95a7cb614fb87fc5687c71246fd8aa` 和
 `4c8771c2c9198b0b230bc3607cdceaccac8544a6a5487c64d1f72d2d8fc969d5`。
 复现命令见 README。两种规格均为同一对齐网格的矩形柱。
+
+## #53 跨作业保存原版参考
+
+octave 单作业上限 10 分钟。测试工具用未修改的 fdtdx 0.6.2 自带的
+custom_fdtd_forward 按绝对步数推进。介质柱材料无色散，恢复 18 个场分量
+和两路探测器的复数累加值即可。输出写完才更名，分段文件与 run_fdtd
+一次完成的参考文件分开保存。仅适用于此处固定的材料和探测器配置。
+
+S，x 偏振，40×40×300，float32，随机键 0。作业 334048 保存第 4173 步，
+首次恢复因嵌套字段赋值错误失败。改用原版容器 aset 后，334049 恢复至
+8392 步，完整状态和探测器分别与未分段 upstream_s.bin 逐字节一致，
+array_equal=True，最大绝对误差、最大相对误差和非零差异均为 0。
+分段执行时间为 1.608 和 1.692 s，编译为 2.295 和 2.307 s，均不含 I/O。
+该测试验证参考恢复机制，不计入加速比。
+
+```bash
+source scripts/load_env.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G -c4 tests/run_reference_interval.sh s x 0 4173
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G -c4 tests/run_reference_interval.sh s x 4173 8392
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=2G cmp tests/data/segment_s_8392.bin tests/data/upstream_s.bin
+```

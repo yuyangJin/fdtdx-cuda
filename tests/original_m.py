@@ -1,4 +1,4 @@
-"""Export all S, M or XL fields and monitor values using the upstream run_fdtd API."""
+"""Export all S, M, L or XL fields and monitor values using the upstream run_fdtd API."""
 import math
 import os
 from pathlib import Path
@@ -35,7 +35,7 @@ from common import LAY, S, pillar_fraction
 EPS0, C0 = 8.8541878128e-12, 299_792_458.0
 
 
-def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False, detector_context=False):
+def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False, detector_context=False, interval=None):
     wl, P, H = S["wavelength_nm"], S["period_nm"], S["pillar_height_nm"]
     n, k, nsub = S["n_pillar"], S["k_pillar"], S["n_substrate"]
     n1 = int(round(P / dx_nm)); dx = P / n1 * 1e-9; nx = n1 * cells
@@ -96,7 +96,14 @@ def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_
             arr = arr.at["electric_conductivity"].set(arr.electric_conductivity.at[:, :, :, z0:z1].set(cond))
         if material_probe:
             return arr.inv_permittivities
-        _, out = fdtdx.run_fdtd(arrays=arr, objects=run_objs, config=config, key=key, stopping_condition=stop, show_progress=False)
+        if interval is None:
+            _, out = fdtdx.run_fdtd(arrays=arr, objects=run_objs, config=config, key=key, stopping_condition=stop, show_progress=False)
+        else:
+            from fdtdx.fdtd.fdtd import custom_fdtd_forward
+            begin, end = interval
+            _, out = custom_fdtd_forward(arrays=arr, objects=run_objs, config=config, key=key,
+                                         reset_container=begin == 0, record_detectors=True,
+                                         start_time=begin, end_time=end, show_progress=False)
         f = out.fields
         return f.E, f.H, f.psi_E, f.psi_H, out.detector_states["ph"]["phasor"][0, 0]
 
@@ -110,8 +117,33 @@ if __name__ == "__main__":
     assert pol in ("x", "y")
     size = os.environ.get("FDTD_SIZE", "m")
     dx, shape, steps = {"m": (5, (80,80,600), 16784), "s": (10, (40,40,300), 8392),
-                        "xl": (10, (320,320,300), 8392)}[size]
-    simulate, arrays, mask, config = build(dx, 8 if size == "xl" else 1, pol)
+                        "l": (2.5, (160,160,1200), 33568), "xl": (10, (320,320,300), 8392)}[size]
+    suffix = "_y" if pol == "y" else ""
+    folder = Path(os.environ.get("FDTD_REF_DIR", root / "tests/data"))
+    folder.mkdir(parents=True, exist_ok=True)
+    def checkpoint(t):
+        return folder / f"segment_{size}{suffix}_{t}.bin"
+
+    begin = int(os.environ.get("FDTD_BEGIN", 0))
+    end = int(os.environ.get("FDTD_END", steps))
+    if not 0 <= begin < end <= steps:
+        raise ValueError("invalid reference interval")
+    interval = None if (begin, end) == (0, steps) else (begin, end)
+    simulate, arrays, mask, config = build(dx, 8 if size == "xl" else 1, pol, interval=interval)
+    if begin:
+        fields = arrays.fields
+        with checkpoint(begin).open("rb") as stream:
+            assert struct.unpack("3i", stream.read(12)) == shape
+            for name in ("E", "H", "psi_E", "psi_H"):
+                field = getattr(fields, name)
+                data = np.fromfile(stream, np.float32, field.size).reshape(field.shape)
+                fields = fields.aset(name, jnp.asarray(data))
+            ph = arrays.detector_states["ph"]["phasor"]
+            data = np.fromfile(stream, np.complex64, 2).reshape(ph.shape)
+            assert not stream.read(1)
+        arrays = arrays.aset("fields", fields)
+        arrays = arrays.aset("detector_states", {"ph": {"phasor": jnp.asarray(data)}})
+    print("interval", begin, end)
     print("shape", shape, "steps", config.time_steps_total, "dt", config.time_step_duration)
     assert config.time_steps_total == steps
     jax.block_until_ready((arrays, mask))
@@ -121,10 +153,9 @@ if __name__ == "__main__":
     start = time.perf_counter()
     result = jax.block_until_ready(fn(arrays, mask))
     print("run_s", time.perf_counter() - start, "phasor", result[-1])
-    suffix = "_y" if pol == "y" else ""
-    dest = Path(os.environ.get("FDTD_REF_DIR", root / "tests/data")) / f"upstream_{size}{suffix}.bin"
-    dest.parent.mkdir(exist_ok=True)
-    with dest.open("wb") as stream:
+    dest = checkpoint(end) if interval else folder / f"upstream_{size}{suffix}.bin"
+    temporary = dest.with_suffix(f".{os.getpid()}.tmp")
+    with temporary.open("wb") as stream:
         stream.write(struct.pack("3i", *shape))
         for x, count in zip(result, (3, 3, 6, 6, 2), strict=True):
             a = np.asarray(x)
@@ -133,3 +164,4 @@ if __name__ == "__main__":
             else:
                 assert a.shape == (count, *shape) and a.dtype == np.float32
             a.tofile(stream)
+    temporary.replace(dest)
