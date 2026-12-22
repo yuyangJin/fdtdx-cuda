@@ -150,9 +150,11 @@ void launch(Part& p, bool electric, int source_z, int source_step,
 
 void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
                  int nx, int ny, int nz, int source_plane) {
-  std::thread ta([&] { launch(a,electric,source_z,source_step,nx,ny,nz,source_plane); });
-  std::thread tb([&] { launch(b,electric,source_z,source_step,nx,ny,nz,source_plane); });
-  ta.join(); tb.join();
+  // Kernel launches are asynchronous on each device stream. Enqueueing the
+  // two devices sequentially avoids creating two host threads for every half
+  // step while both GPUs still execute concurrently.
+  launch(a,electric,source_z,source_step,nx,ny,nz,source_plane);
+  launch(b,electric,source_z,source_step,nx,ny,nz,source_plane);
 }
 
 void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
