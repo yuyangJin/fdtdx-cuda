@@ -145,6 +145,10 @@ git push origin dev
 
 ## FDTD 专用验收要求
 
+### GPU 资源
+
+所有 GPU 作业通过 `srun -N1 -n1 -p octave --gres=gpu:a100:1` 申请 A100。按需调整卡数和内存，禁止向 ja 提交 GPU 作业。
+
 ### 纯 C++/CUDA 边界
 
 - `src/` 和 `Makefile` 中不得引入 JAX、Python 或 fdtdx Python 包。
