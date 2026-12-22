@@ -181,6 +181,11 @@ if (!solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error
 顺序，允许重复。每一步只推进一次电磁场。每个频率独立累加 Ex、Ey 的
 复数值，四个 float 连续存放。无需分配时间步数乘以频率数的相位表。
 
+A100 上，80×80 面从 64 个频率开始、160×160 面从 32 个频率开始，
+先把两个电场分量插值到探测面，所有频率共享这一帧。其余情况直接读取场值。
+设置 `StepperOptions::share_spectrum_samples = false` 可关闭复用。
+`benchmark_spectrum` 交替测试两种配置，阈值以下两者执行相同代码。
+
 ```cpp
 std::vector<float> frequencies;
 for (int i=0; i<=350; ++i) {
@@ -198,6 +203,7 @@ if (!solver.initialize_spectrum(&source, spec, dt, frequencies, &error) ||
 source scripts/load_env.sh
 make build/stepper_plane build/benchmark_spectrum
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum --deep
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_stepper_plane.py
 ```
 

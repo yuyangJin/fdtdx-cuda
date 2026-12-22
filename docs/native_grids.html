@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–84</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–86</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <h2>总览 · 同一个任务值得用两张 A100 吗？（#76）</h2>
 <table><tr><th>双偏振完整任务</th><th>原版单卡</th><th>CUDA 单卡</th><th>CUDA 双卡</th><th>建议</th></tr>
@@ -127,6 +127,32 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <g fill="#173857" font-size="16"><text x="812" y="52">相位 ωt</text><text x="647" y="69">sin(ωt)</text><text x="755" y="152">cos(ωt)</text></g>
 </svg></div><figcaption>左图橙色标记线程 0 的 13 个采样点，线程按展平后的点号分工。右图为同一时刻各点共用的相位。Ex 和 Ey 分别由一个线程块处理。</figcaption></figure>
 <p>加入光源和频域探测，保留 64 步批量记录。将单线程遍历替换为原版顺序的并行求和后，40×40×300 从 26.38 毫秒降至 5.64 毫秒，80×80×17 从 54.03 降至 2.40 毫秒。这里比较 C++ 接口的 64 步耗时，未计初始化和文件读写。两条路径浮点顺序不同，新路径精度单独与原版核对。</p>
+<h3>测 351 个波长，每一步要读几次探测面？</h3>
+<p>同一束脉冲包含多个频率。某一时刻的电场由仿真给出，所有频率看到的电场都相同。各频率的相位指针旋转速度不同。以前每个频率都重新插值电场，现在先计算一份电场，所有频率共用。每个频率仍按原来的顺序求和。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 292" role="img" aria-label="左图为探测位置附近的四个电场值，右图为同一时刻三种波长的复相位">
+<g stroke="#aac3cd" stroke-width="2"><path d="M62 64H290M62 212H290M90 40V236M262 40V236"/></g>
+<path d="M90 64L262 212M262 64L90 212" stroke="#549f97" stroke-dasharray="5 5"/>
+<g fill="#146c64"><circle cx="90" cy="64" r="7"/><circle cx="262" cy="64" r="7"/><circle cx="90" cy="212" r="7"/><circle cx="262" cy="212" r="7"/></g>
+<circle cx="176" cy="138" r="7" fill="#c4480e"/>
+<text x="70" y="34">x–z 截面中的 Ex 采样点</text><text x="68" y="262">中心值取四个绿点的平均</text>
+<text x="386" y="34">同一时刻 t = 20 飞秒，三个波长的相位指针</text>
+<g transform="translate(450 138)">
+<circle r="66" stroke="#99adb8" fill="#f1f7f8"/><path d="M-72 0H72M0 -72V72" stroke="#99adb8"/>
+<path d="M0 0L-0.27 66.00" stroke="#b44617" stroke-width="3" marker-end="url(#arrow84)"/>
+<text x="0" y="98" text-anchor="middle">615 nm</text></g><g transform="translate(624 138)">
+<circle r="66" stroke="#99adb8" fill="#f1f7f8"/><path d="M-72 0H72M0 -72V72" stroke="#99adb8"/>
+<path d="M0 0L-65.46 -8.44" stroke="#b44617" stroke-width="3" marker-end="url(#arrow84)"/>
+<text x="0" y="98" text-anchor="middle">632.5 nm</text></g><g transform="translate(798 138)">
+<circle r="66" stroke="#99adb8" fill="#f1f7f8"/><path d="M-72 0H72M0 -72V72" stroke="#99adb8"/>
+<path d="M0 0L10.58 -65.15" stroke="#b44617" stroke-width="3" marker-end="url(#arrow84)"/>
+<text x="0" y="98" text-anchor="middle">650 nm</text></g>
+<text x="411" y="274">水平投影对应实部，竖直投影对应虚部</text>
+</svg></div><figcaption>左图为一次空间插值。右图按真空波长计算旋转角，仅示意相位权重，未绘制仿真的透射光谱。</figcaption></figure>
+<table><tr><th>351 个波长，128 步</th><th>各自插值</th><th>共享插值</th><th>加速</th></tr>
+<tr><td>80×80×17</td><td>6.838 毫秒</td><td>4.162 毫秒</td><td>1.64 倍</td></tr>
+<tr><td>160×160×17</td><td>30.600 毫秒</td><td>13.037 毫秒</td><td>2.35 倍</td></tr>
+<tr><td>80×80×540</td><td>65.915 毫秒</td><td>58.112 毫秒</td><td>1.13 倍</td></tr></table>
+<p>在 A100 上从场推进开始计时，包含注入、测量和读回。40×40 的小探测面上，多启动一次插值计算会抵消收益，仍由每个频率各自插值。同一个 80×80 探测面，网格从 17 层加深到 540 层，测量的点数不变，需要更新的场增加到约 32 倍。测量只占较小的一部分，所以整段加速从 1.64 倍降到 1.13 倍。测试采用分层介质和点光源，未运行完整双条光谱任务。</p>
 <h2>细网格里的 1200 层，怎样分给 600 个线程？</h2>
 <p>L 档沿光传播方向每 2.5 纳米取样一次。一个 GPU 线程块最多容纳 1024 个线程。把整列分成前后各 600 层，让线程 0 负责第 0 和 600 层，线程 599 负责第 599 和 1199 层。这样相邻两层就能在同一个线程块中交换数据。</p>
 <figure><div class="scroll"><svg viewBox="0 0 940 270" role="img" aria-label="沿深度方向交错排布的电场和磁场，跨越第599和600层的差分">

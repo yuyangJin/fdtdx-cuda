@@ -90,3 +90,6 @@ with tempfile.TemporaryDirectory() as folder:
     for side in (40,80,160):
         for waves in (2,5,351):
             check(side,3,11,Path(folder),True,waves)
+    for side, threshold in ((80,64),(160,32)):
+        for waves in (threshold-1,threshold,threshold+1):
+            check(side,1,13,Path(folder),False,waves)

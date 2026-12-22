@@ -14,6 +14,19 @@
 namespace fdtdx_cuda {
 namespace {
 
+// All frequencies observe the same time-aligned electric field. Pack the
+// strided XY samples into contiguous Ex and Ey planes before spectral sums.
+__global__ void sample_spectrum(const float* e, float* samples, int z, int side, int nz) {
+  const int p = blockIdx.x*blockDim.x+threadIdx.x;
+  const int area = side*side;
+  if (p >= area) return;
+  const int xm = p >= side ? p-side : p+area-side;
+  const int ym = p%side ? p-1 : p+side-1;
+  const int q = p*nz+z;
+  samples[p] = detector_sample(e,q,xm*nz+z,z,nz);
+  samples[area+p] = detector_sample(e+area*nz,q,ym*nz+z,z,nz);
+}
+
 __global__ void spectrum_times(float* times, int steps, float dt) {
   const int t = blockIdx.x*blockDim.x+threadIdx.x;
   if (t < steps) times[t] = float(t)*dt;
@@ -95,6 +108,7 @@ struct CudaStepper::Impl {
   float* dsrc_h = nullptr;
   float* dphase = nullptr;
   float* domega = nullptr;
+  float* spectrum_samples = nullptr;
   unsigned frequencies = 1;
   float* dphasor = nullptr;
   float* probe_buffer = nullptr;
@@ -114,6 +128,8 @@ struct CudaStepper::Impl {
     cudaFree(dim); cudaFree(dse); cudaFree(dsh);
     cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo);
     cudaFree(d_material_id); cudaFree(dsrc_e); cudaFree(dsrc_h);
+    cudaFree(spectrum_samples);
+    spectrum_samples = nullptr;
     cudaFree(domega);
     domega = nullptr;
     frequencies = 1;
@@ -315,6 +331,13 @@ struct CudaStepper::Impl {
           if (!(w > 0) || !std::isfinite(dt*float(detector.steps)*w))
             return fail(error, "invalid pulse detector frequency");
         frequencies = unsigned(omega->size());
+        // The extra launch only pays off on larger planes with enough
+        // frequencies to amortize one XY gather (A100 sweep in #86).
+        const bool share = (shape.nx == 80 && frequencies >= 64) ||
+                           (shape.nx == 160 && frequencies >= 32);
+        if (options.share_spectrum_samples && share &&
+            !cuda_fail(cudaMalloc(&spectrum_samples,2*plane*sizeof(float)),
+                       "allocate spectrum samples",error)) return false;
         if (spectrum && !allocate_copy(&domega,*omega,"allocate detector frequencies",error))
           return false;
       } else if (!check_vector_size(detector.phase, phase_size, "detector phase", error)) {
@@ -476,7 +499,16 @@ struct CudaStepper::Impl {
       const int z = detector.monitor_z;
       if (domega) {
         const dim3 grid(2,frequencies);
-        if (shape.nx == 160)
+        if (spectrum_samples) {
+          sample_spectrum<<<(plane+255)/256,256,0,stream>>>(dE,spectrum_samples,z,shape.nx,shape.nz);
+          if (!cuda_fail(cudaGetLastError(), "sample detector plane",error)) return false;
+          if (shape.nx == 160)
+            large_plane_phasor<false,true,true><<<grid,1024,0,stream>>>(
+                spectrum_samples,dphasor,dphase,z,shape.nz,time_step,domega);
+          else
+            plane_phasor_kernel<false,true,true><<<grid,416,0,stream>>>(
+                spectrum_samples,dphasor,dphase,z,shape.nx,shape.ny,shape.nz,time_step,domega);
+        } else if (shape.nx == 160)
           large_plane_phasor<false,true><<<grid,1024,0,stream>>>(
               dE,dphasor,dphase,z,shape.nz,time_step,domega);
         else

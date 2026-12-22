@@ -19,6 +19,8 @@ struct StepperOptions {
   // fixed during graph capture.
   bool enable_cuda_graph = false;
   int threads_per_block = 128;
+  // Interpolate the detector plane once per step for dense spectra.
+  bool share_spectrum_samples = true;
 };
 
 // Field detector. Coordinates and extents are in grid cells.
