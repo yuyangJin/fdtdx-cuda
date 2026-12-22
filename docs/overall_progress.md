@@ -153,6 +153,10 @@ A100 测量中，多 GPU CLI wall time 约 12.36 秒，单 GPU CUDA CLI wall tim
 输出。E、H、psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、
 `nonzero=0`。这条验证覆盖了多 GPU CLI 到原始 fdtdx 的直接精度链路。
 
+source 只在包含 source plane 的 GPU 上分配和复制，另一张 GPU 使用空 source
+指针。该改动保持 1,024 步和 16,784 步 bitwise 结果不变，16,784 步 wall time
+一次复测为 12.17 秒。整体瓶颈仍然是每个时间步的 halo 同步。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
