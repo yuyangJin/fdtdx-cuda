@@ -19,14 +19,14 @@ constexpr double eta = 4e-7 * pi * speed, eps = 1. / (eta * speed);
 
 using Rectangle = fdtdx_cuda::PillarRectangle;
 using Coverage = Rectangle::Coverage<large.nx>;
-__global__ void material(unsigned char* ids, Grid grid, Coverage coverage) {
+__global__ void material(unsigned char* ids, Grid grid, Coverage coverage, bool planes = false) {
   int nx = grid.nx, ny = grid.ny, nz = grid.nz;
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   if (q >= nx*ny*nz) return;
   int x = q/(ny*nz), y = q/nz%ny, z = q%nz;
   // Use the occupied sample count directly as the material table index.
   // The substrate extends through the lower absorbing boundary.
-  ids[q] = z < 2*nz/5 ? Rectangle::substrate :
+  ids[planes ? z*nx*ny + q/nz : q] = z < 2*nz/5 ? Rectangle::substrate :
            z < 3*nz/5 ? coverage.x[x]*coverage.y[y] : 0;
 }
 

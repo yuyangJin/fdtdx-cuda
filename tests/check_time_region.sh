@@ -8,11 +8,14 @@ nvidia-smi --query-gpu=name --format=csv,noheader | grep A100
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 nvcc -O3 --fmad=false -arch=sm_80 -Iinclude -Isrc/cuda tests/time_block_region.cu -o "$tmp/run"
-for seed in 57 157; do
-  python - "$tmp/input" "$seed" <<'PY'
+for seed in 57 157 60 160; do
+  opts=()
+  if [[ $seed == *60 ]]; then opts+=(planes); fi
+  python - "$tmp/input" "$seed" "${opts[@]}" <<'PY'
 import struct, sys
 import numpy as np
-shape = (9,8,97)
+shape = (8,80,97) if sys.argv[3:] else (9,8,97)
+print("shape", shape, "seed", sys.argv[2])
 rng = np.random.default_rng(int(sys.argv[2]))
 data = np.zeros((48,*shape),np.float32)
 data[:6] = rng.normal(size=data[:6].shape)
@@ -21,14 +24,14 @@ data[24:42] = 1
 for k in [0,1,28,29,30,31,32,33,62,63,64,95,96]:
     data[[20,23],:,:,k] = -0.5
     data[[26,29],:,:,k] = 0.5
-    data[[7,8,13,14],:,:,k] = rng.normal(size=(4,9,8))
+    data[[7,8,13,14],:,:,k] = rng.normal(size=(4,*shape[:2]))
 with open(sys.argv[1],"wb") as out:
     out.write(struct.pack("3i",*shape))
     data.tofile(out)
 PY
   python tests/generate_original_fdtdx_case.py --input "$tmp/input" --steps 3 \
     --output "$tmp/replay" --expected "$tmp/ref"
-  "$tmp/run" "$tmp/input" "$tmp/out"
+  "$tmp/run" "$tmp/input" "$tmp/out" "${opts[@]}"
   python tests/compare_state.py "$tmp/ref" "$tmp/out"
   cmp "$tmp/ref" "$tmp/out"
 done

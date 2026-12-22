@@ -5,20 +5,26 @@
 namespace time_block {
 // One warp covers consecutive depths. A slab spans the entire periodic xy
 // plane, so it needs no halo exchanges along x and y.
-template<bool Electric>
+template<bool Electric, bool Planes = false>
 __global__ void update(float* field, const float* opposite, float* psi,
                        const unsigned char* material, const float* a, const float* b,
                        const float* source, int step, pillar::Grid g,
                        int begin, int end, float c) {
-  const int k = begin + blockIdx.z * blockDim.x + threadIdx.x;
+  // M has 6400 samples per plane. A block covers 128 consecutive
+  // transverse samples, so all lanes share a depth even after a slab shift.
+  const int k = begin + (Planes ? blockIdx.z : blockIdx.z * blockDim.x + threadIdx.x);
   if (k >= end) return;
-  const int i = blockIdx.y, j = blockIdx.x * blockDim.y + threadIdx.y;
-  const int n = g.nx*g.ny*g.nz;
-  const int q = (i*g.ny+j)*g.nz+k;
+  const int p = blockIdx.x * blockDim.x + threadIdx.x;
+  const int i = Planes ? p / pillar::medium.ny : blockIdx.y;
+  const int j = Planes ? p % pillar::medium.ny : blockIdx.x * blockDim.y + threadIdx.y;
+  const int plane = g.nx*g.ny, n = plane*g.nz;
+  const int q = Planes ? k*plane+p : (i*g.ny+j)*g.nz+k;
   const int x = Electric ? prev_periodic(i,g.nx) : next_periodic(i,g.nx);
   const int y = Electric ? prev_periodic(j,g.ny) : next_periodic(j,g.ny);
-  const int qx = (x*g.ny+j)*g.nz+k, qy = (i*g.ny+y)*g.nz+k;
-  const int qz = Electric ? q-1 : q+1;
+  const int qx = Planes ? q+(x-i)*g.ny : (x*g.ny+j)*g.nz+k;
+  const int qy = Planes ? q+y-j : (i*g.ny+y)*g.nz+k;
+  const int stride = Planes ? plane : 1;
+  const int qz = Electric ? q-stride : q+stride;
   const bool ghost = Electric ? k == 0 : k == g.nz-1;
   auto diff = [](float center, float neighbor) {
     return Electric ? center-neighbor : neighbor-center;
@@ -46,5 +52,10 @@ __global__ void update(float* field, const float* opposite, float* psi,
   field[q]=advance(field[q],cx,0);
   field[n+q]=advance(field[n+q],cy,1);
   field[2*n+q]=advance(field[2*n+q],cz,2);
+}
+// Restore the external [component,x,y,z] order once at output.
+__global__ void restore(float* out, const float* in, int plane, int nz) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  if (q < plane*nz) out[q] = in[(q%nz)*plane + q/nz];
 }
 } // namespace time_block

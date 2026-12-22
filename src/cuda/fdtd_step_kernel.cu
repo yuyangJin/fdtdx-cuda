@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cerrno>
+#include <type_traits>
 #include <algorithm>
 #include "fdtd_kernels.cuh"
 #include "gaussian_plane.cuh"
@@ -27,6 +28,7 @@ int main(int argc, char** argv) {
   const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
   pillar::Rectangle rectangle;
   int native_steps = grid.steps, width = 0, depth = 0;
+  bool planes = false, layout_set = false;
   bool in_place = small, block_graph = false, graph_set = false;
   if (native) {
     bool valid = argc >= 4 && (!std::strcmp(argv[3], "x") || !std::strcmp(argv[3], "y"));
@@ -45,6 +47,9 @@ int main(int argc, char** argv) {
       } else if ((option == "--block-graph" || option == "--no-block-graph") && !graph_set) {
         block_graph = option == "--block-graph";
         graph_set = true;
+      } else if ((option == "--plane-layout" || option == "--depth-layout") && !layout_set) {
+        layout_set = true;
+        planes = option == "--plane-layout";
       } else if (option == "--width-nm" && !rectangle_set && i+2 < argc) {
         rectangle_set = true;
         for (double* side : {&rectangle.width_x_nm, &rectangle.width_y_nm}) {
@@ -65,7 +70,7 @@ int main(int argc, char** argv) {
       } else valid = false;
     }
     if (!valid || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--width-nm X Y] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--width-nm X Y] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     // The M working set fits L2 in 64-plane slabs. Smaller grids and
@@ -76,6 +81,11 @@ int main(int argc, char** argv) {
     }
     if (!graph_set && width == 64 && depth == 24 && !small && !large)
       block_graph = true;
+    if (!layout_set) planes = width && !small && !large;
+    if (layout_set && (!width || small || large)) {
+      std::fprintf(stderr, "layout selection requires time-blocked M\n");
+      return 1;
+    }
     if (block_graph && !width) {
       std::fprintf(stderr, "--block-graph requires time blocking\n");
       return 1;
@@ -389,7 +399,7 @@ int main(int argc, char** argv) {
   if (native) {
     CUDA_OK(cudaMalloc(&d_material_id, n));
     const auto coverage = rectangle.coverage<pillar::large.nx>(nx,ny);
-    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid, coverage);
+    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid, coverage, planes);
     CUDA_OK(cudaGetLastError());
   } else if (z_profile) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
@@ -507,19 +517,22 @@ int main(int argc, char** argv) {
     if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
     else if (nx == 160 && ny == 160)
       large_plane_phasor<<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
-    else
-      plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+    else if (planes) plane_phasor_kernel<true><<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+    else plane_phasor_kernel<false><<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
   };
   if (width) {
     // At local step t the E slab shifts down t planes. H shifts down
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
     const int first_cut = (monitor_z + width/2) % width;
-    const dim3 block(width, threads/width);
+    static_assert(pillar::medium.nx*pillar::medium.ny % threads == 0);
+    std::fprintf(stderr,"field_layout=%s\n",planes ? "zxy" : "xyz");
+    const dim3 block = planes ? dim3(threads) : dim3(width, threads/width);
     auto region = [&](int lo, int hi) {
+      if (planes) return dim3(plane/threads,1,hi-lo);
       return dim3(ny/block.y, nx, (hi-lo+width-1)/width);
     };
-    auto enqueue_batch = [&](int base, int count) -> cudaError_t {
+    auto launch_batch = [&](auto layout, int base, int count) -> cudaError_t {
       for (int left=first_cut-width; left<nz; left+=width) {
         const int right = left+width;
         for (int t=0; t<count; ++t) {
@@ -527,12 +540,12 @@ int main(int argc, char** argv) {
           const int e0=std::max(0,left-t), e1=right>=nz ? nz : right-t;
           const int h0=std::max(0,left-t-1), h1=right>=nz ? nz : right-t-1;
           if (e1>e0) {
-            time_block::update<true><<<region(e0,e1),block,0,stream>>>(
+            time_block::update<true,decltype(layout)::value><<<region(e0,e1),block,0,stream>>>(
                 dE,dH,dpE,d_material_id,da,db,dsrc_e,step,grid,e0,e1,c);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (h1>h0) {
-            time_block::update<false><<<region(h0,h1),block,0,stream>>>(
+            time_block::update<false,decltype(layout)::value><<<region(h0,h1),block,0,stream>>>(
                 dH,dE,dpH,d_material_id,da,db,dsrc_h,step,grid,h0,h1,c);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
@@ -543,6 +556,10 @@ int main(int argc, char** argv) {
         }
       }
       return cudaSuccess;
+    };
+    auto enqueue_batch = [&](int base, int count) {
+      return planes ? launch_batch(std::true_type{},base,count)
+                    : launch_batch(std::false_type{},base,count);
     };
     int base = 0;
     if (block_graph && steps >= 2*depth) {
@@ -675,9 +692,27 @@ int main(int argc, char** argv) {
     }
     return bool(out);
   };
+  double restore_s = 0;
+  float* scratch = nullptr;
+  if (planes) CUDA_OK(cudaMalloc(&scratch,n*nf));
+  auto write_components = [&](const float* data, int count) {
+    if (!planes) return emit(data, count*size_t(n));
+    for (int i=0; i<count; ++i) {
+      auto start = std::chrono::steady_clock::now();
+      time_block::restore<<<(n+255)/256,256>>>(scratch,data+i*n,plane,nz);
+      if (cudaGetLastError()!=cudaSuccess || cudaStreamSynchronize(nullptr)!=cudaSuccess) return false;
+      restore_s += std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+      if (!emit(scratch,n)) return false;
+    }
+    return true;
+  };
   bool written = xl ? emit(expanded, supercell::values)
-                    : emit(dE, 3ull*n) && emit(dH, 3ull*n) &&
-                      emit(dpE, 6ull*n) && emit(dpH, 6ull*n);
+                    : write_components(dE,3) && write_components(dH,3) &&
+                      write_components(dpE,6) && write_components(dpH,6);
+  if (scratch) {
+    std::fprintf(stderr,"state_restore_s %.9f\n",restore_s);
+    CUDA_OK(cudaFree(scratch));
+  }
   out.close();
   if (xl) CUDA_OK(cudaFree(expanded));
   if (!written || !out) {

@@ -287,10 +287,10 @@ __global__ void update_h_lossless_kernel(const float* E, const float* psi, const
 
 // Yee interpolation onto Ez. x/y wrap, while z has a zero ghost plane.
 __device__ __forceinline__ float detector_sample(const float* field, int q, int prev,
-                                                  int k, int nz) {
+                                                  int k, int nz, int stride = 1) {
   const bool inside = k + 1 < nz;
-  return (field[q] + field[prev] + (inside ? field[q+1] : 0.0f)
-          + (inside ? field[prev+1] : 0.0f)) * 0.25f;
+  return (field[q] + field[prev] + (inside ? field[q+stride] : 0.0f)
+          + (inside ? field[prev+stride] : 0.0f)) * 0.25f;
 }
 
 __global__ void phasor_kernel(const float* E, float* phasor, const float* phase,
@@ -441,6 +441,7 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
 
 // One block per polarization. For 6400 samples the upstream A100 reduction
 // uses 13 warps, strided local sums, then two rounds of warp shuffles.
+template<bool Planes = false>
 __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phase,
                                     int z, int nx, int ny, int nz, int t) {
   __shared__ float2 sums[13];
@@ -450,7 +451,8 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
   for (int p = tid; p < nx*ny; p += blockDim.x) {
     int i = p / ny, j = p % ny;
     int prev = component ? i*ny + prev_periodic(j, ny) : prev_periodic(i, nx)*ny + j;
-    float v = detector_sample(field, p*nz+z, prev*nz+z, z, nz);
+    float v = Planes ? detector_sample(field, z*nx*ny+p, z*nx*ny+prev, z, nz, nx*ny)
+                     : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
     acc.x += v * phase[2*t];
     acc.y += v * phase[2*t+1];
   }

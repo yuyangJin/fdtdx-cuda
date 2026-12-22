@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <fstream>
 
-int main(int argc, char** argv) {
-  if (argc != 3) return 2;
-  constexpr pillar::Grid g{9,8,97,4,3,60,29,5e-9};
+template<bool Planes>
+int run(char** argv) {
+  constexpr pillar::Grid g{Planes ? 8 : 9, Planes ? 80 : 8,97,4,3,60,29,5e-9};
   constexpr int n = g.nx*g.ny*g.nz;
   constexpr float c = 0.99f / 1.7320508075688772f;
   std::ifstream in(argv[1], std::ios::binary);
@@ -15,6 +15,12 @@ int main(int argc, char** argv) {
   std::vector<float> state(48*n);
   in.read(reinterpret_cast<char*>(state.data()),state.size()*sizeof(float));
   if (!in) return 1;
+  if (Planes) {
+    const auto input = state;
+    for (int c=0; c<18; ++c)
+      for (int q=0; q<n; ++q)
+        state[c*n+(q%g.nz)*g.nx*g.ny+q/g.nz] = input[c*n+q];
+  }
   float* fields;
   float* params;
   unsigned char* ids;
@@ -30,23 +36,39 @@ int main(int argc, char** argv) {
   CUDA_OK(cudaMalloc(&params,profiles.size()*sizeof(float)));
   CUDA_OK(cudaMemcpy(params,profiles.data(),profiles.size()*sizeof(float),cudaMemcpyHostToDevice));
   dim3 grid(g.ny/4,g.nx), block(32,4);
+  if (Planes) {
+    grid = dim3(g.nx*g.ny/128);
+    block = dim3(128);
+  }
   for (int start=0; start<g.nz; start+=32) {
     for (int t=0; t<g.steps; ++t) {
       for (int half=0; half<2; ++half) {
         int lo = std::max(0,start-t-half);
         int hi = start+32 >= g.nz ? g.nz : start+32-t-half;
+        if (Planes) grid.z = hi-lo;
         if (half==0) {
-          time_block::update<true><<<grid,block>>>(fields,fields+3*n,fields+6*n,
+          time_block::update<true,Planes><<<grid,block>>>(fields,fields+3*n,fields+6*n,
               ids,params,params+6*g.nz,params+12*g.nz,t,g,lo,hi,c);
         } else {
-          time_block::update<false><<<grid,block>>>(fields+3*n,fields,fields+12*n,
+          time_block::update<false,Planes><<<grid,block>>>(fields+3*n,fields,fields+12*n,
               ids,params,params+6*g.nz,params+12*g.nz,t,g,lo,hi,c);
         }
         CUDA_OK(cudaGetLastError());
       }
     }
   }
-  CUDA_OK(cudaMemcpy(state.data(),fields,18*n*sizeof(float),cudaMemcpyDeviceToHost));
+  if (Planes) {
+    float* scratch;
+    CUDA_OK(cudaMalloc(&scratch,n*sizeof(float)));
+    for (int c=0; c<18; ++c) {
+      time_block::restore<<<(n+255)/256,256>>>(scratch,fields+c*n,g.nx*g.ny,g.nz);
+      CUDA_OK(cudaGetLastError());
+      CUDA_OK(cudaMemcpy(state.data()+c*n,scratch,n*sizeof(float),cudaMemcpyDeviceToHost));
+    }
+    CUDA_OK(cudaFree(scratch));
+  } else {
+    CUDA_OK(cudaMemcpy(state.data(),fields,18*n*sizeof(float),cudaMemcpyDeviceToHost));
+  }
   CUDA_OK(cudaFree(fields));
   CUDA_OK(cudaFree(params));
   CUDA_OK(cudaFree(ids));
@@ -55,4 +77,10 @@ int main(int argc, char** argv) {
   out.write(reinterpret_cast<const char*>(state.data()),18*n*sizeof(float));
   out.close();
   return out ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+  if (argc == 3) return run<false>(argv);
+  if (argc == 4 && !std::strcmp(argv[3],"planes")) return run<true>(argv);
+  return 2;
 }

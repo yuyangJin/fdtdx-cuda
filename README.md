@@ -279,3 +279,19 @@ for size in s m; do
   done
 done
 ```
+
+### M 按横截面连续存放场数据
+
+M 时间分块默认使用 `--plane-layout`。每次 128 个线程覆盖同一 z 层的
+128 个连续点，场、吸收层历史量和材料编号采用 [z,x,y] 存放。
+输出时使用 15.36 MB 显存逐分量恢复 [x,y,z]，无需更改读取程序。
+`--depth-layout` 恢复 #59 的布局。这两个开关仅用于开启时间分块的 M。
+以下命令分别验证局部更新、完整结果和同卡端到端耗时。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_time_region.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_plane_layout.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 tests/benchmark_native_grids.sh
+```
