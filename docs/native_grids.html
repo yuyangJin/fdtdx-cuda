@@ -4,13 +4,14 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–60</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–61</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm，8392 步</td><td>27.338 秒</td><td>0.600 秒</td><td>45.56 倍</td></tr>
 <tr><td>M · 5 nm，16784 步</td><td>70.305 秒</td><td>3.153 秒</td><td>22.30 倍</td></tr></table>
 <p>作业 334091，x 偏振。原版各一次，包含 Python 启动、安装包完整性检查、建模、即时编译、计算和本地输出。CUDA 可执行文件已预编译，各测三次取中位数。每次结果与原版逐字节相同。S 的 CUDA 耗时从 0.595 到 0.610 秒，受启动和文件系统波动影响大。这些数字不能用于预测程序常驻内存后的速度。</p>
 <p>原版 S 的 27.338 秒中，即时编译占 2.418 秒，仿真执行占 3.141 秒。原版 M 的 70.305 秒中，两者分别为 2.317 秒和 49.172 秒。余下时间包含环境加载、建模、完整性检查和输出。S 本轮保留了原来的算法，前后两次测试倍数的变化来自进程启动等波动，不能归功于 M 的优化。</p>
+<p><strong>L · 2.5 nm，33568 步。</strong>同卡交替测量 x 偏振，原有 CUDA 整网格版本 69.334 秒，按横截面存储并分块后 43.859 秒，每次省 25.475 秒（36.7%）。原版 fdtdx 超过单作业时限，需要分段运行，无法按上表口径直接比较。</p>
 <h2>每项改动能省多久？</h2>
 <div class="scroll"><table>
 <tr><th>对同一根柱子做的改动</th><th>粗网格 S</th><th>中网格 M</th></tr>
@@ -108,7 +109,7 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <rect x="144" y="263" width="18" height="18" fill="#08736f"/><text x="176" y="279">先算的块</text><rect x="329" y="263" width="18" height="18" fill="#cadcec"/><text x="361" y="279">随后算的块</text>
 <text x="144" y="324">下一步 E(221) 需要 H(220)、H(221)，这两层已经就绪。</text>
 </svg></div><figcaption>最右一层 H(222) 还需要下一块的 E(223)，所以等到下一块再更新。探测面读取相邻两层电场，分块时让这两层始终处于同一块内。</figcaption></figure>
-<p>在 M 中，64 层的电场和磁场共约 9.8 MB。在 L 中，同样厚度的数据增至约 39.3 MB，接近 A100 的 40 MB 二级缓存容量，还需要空间存放吸收层历史量。L 测试中分块变慢，因此仅 M 默认使用该方法。</p>
+<p>在 M 中，64 层的电场和磁场共约 9.8 MB。在 L 中，同样厚度的数据增至约 39.3 MB，接近 A100 的 40 MB 二级缓存容量，还需要空间存放吸收层历史量。L 改用更薄的 24 层分块，具体比较见下文。</p>
 <h2>一次提交 24 步，光源还会按时间变化吗？</h2>
 <p>会。M 每步有 10 个空间块，每块分别更新电场和磁场，再加一次探测器采样。24 步共 504 次 GPU 计算。程序先记录这些计算及其先后关系，随后 CPU 每批只需提交一次 CUDA Graph，并传入本批的光源和探测器相位。</p>
 <p>每批要更新的数据只有 768 字节。上一批的光源用完后，在 GPU 内把下一批的数值复制到相同位置。电磁场和探测器的累计结果继续保留。16,784 步分为 699 个完整批次和最后 8 步。最后 8 步直接按实际时刻运行。单独检查第 49 步和全部 16,784 步，均与原版逐字节一致。</p>
@@ -129,14 +130,25 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <text x="23" y="199">z ↑</text><text x="210" y="343">y →</text><text x="664" y="343">y →</text>
 </svg></div><figcaption>固定 x 看纵截面，蓝点代表 8 个线程各自更新的电场。右图橙点表示计算纵向差分所需的一排磁场。相邻深度的磁场也连续存放。实际每组有 32 个线程，图中只画其中 8 个。</figcaption></figure>
 <p>同一深度还共享吸收系数，是否需要叠加入射波也相同。空间上的邻居和每个点的浮点计算顺序保持不变。作业 334092 完整耗时减少 23.1%，已计入写文件前恢复原顺序的 1.47 毫秒。额外显存为 15.36 MB。各项因素对提速的单独贡献尚未测量。</p>
+<h2>L 的每一层大了四倍，怎样选择分块厚度？</h2>
+<p>沿光传播方向截出一段，把这段内的电场和磁场连续用几步。A100 的二级缓存约为 40 MB。下图按相同刻度画出三种空间块的六个场分量所需的容量。吸收层的历史量、材料和相邻层的数据还要另外占用空间。</p>
+<figure><div class="scroll"><svg viewBox="0 0 960 276" role="img" aria-label="六个场分量所需的存储，M 64 层为 9.83 MB，L 64 层为 39.32 MB，L 24 层为 14.75 MB">
+<defs><pattern id="mSlab" width="2.4576" height="44" patternUnits="userSpaceOnUse"><rect width="2" height="44" fill="#20558a"/></pattern>
+<pattern id="lSlab" width="9.8304" height="44" patternUnits="userSpaceOnUse"><rect width="8.9" height="44" fill="#167570"/></pattern></defs>
+<g font-size="18"><text x="706" y="25">约 40 MB</text><path d="M800 32V253" stroke="#b8501b" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="15" y="75">M · 64 层</text><text x="15" y="150">L · 64 层</text><text x="15" y="225">L · 24 层</text>
+<g transform="translate(160 46)"><rect width="157.286" height="44" fill="url(#mSlab)"/><rect y="75" width="629.146" height="44" fill="url(#lSlab)"/><rect y="150" width="235.93" height="44" fill="url(#lSlab)"/></g>
+<text x="332" y="75">9.83 MB</text><text x="815" y="150">39.32 MB</text><text x="410" y="225">14.75 MB</text></g>
+</svg></div><figcaption>每条细竖纹代表一个横截面，宽度代表存储量。图中为按网格大小推算的容量，实际缓存命中率尚未测量。</figcaption></figure>
+<p>每块越薄，单次处理的数据越少，但整片空间要切成更多块。用 L 的前 4096 步筛选时，每块 16、24、32、64 层的完整程序分别用时 7.353、6.961、7.677、10.277 秒。每次都检查了全部场和探测器。新默认值为 24 层，每块最多连续推进 11 步。</p>
 <h2>高分辨率 L 的精度如何检查？</h2>
 <p>160 × 160 × 1200 的网格有 3072 万个点。光源位置在第 874 层，探测面位于第 382 层，均从 0 开始计数。探测器把 25,600 个采样值按 128 组、每组 200 点累加。改变加法顺序会引入舍入差异，因此 CUDA 保留原版的分组和加法顺序。</p>
 <p>原版 fdtdx 0.6.2 仅执行仿真就需要约 759 秒，超过单次作业的 600 秒时限。先用 S 验证跨作业续算，随后用 L 的第 4096 步检查全部 18 个场分量及探测器。x 偏振的 2,211,840,028 字节全部一致。随后又核对了 x 偏振第 18,832 步、y 偏振第 16,784 步，以及两个偏振在第 33,568 步的全部场和探测器输出。所有结果均逐字节一致。</p>
 <p><a href="xl_periodicity.html">XL 重复阵列为何能节省更多计算</a> · <a href="performance_baseline.md">分项计时和复现命令</a> · <a href="precision_results.md">精度验证记录</a></p>
 <table><tr><th>L 完整 33,568 步</th><th>CUDA 完整程序</th><th>其中 GPU 计算</th><th>场与探测器最大绝对误差</th></tr>
-<tr><td>x 偏振</td><td>69.444 秒</td><td>67.518 秒</td><td>均为 0</td></tr>
-<tr><td>y 偏振</td><td>69.529 秒</td><td>67.509 秒</td><td>均为 0</td></tr></table>
-<p>CUDA 在作业 334068 各测一次。原版 x、y 偏振分段执行时间合计分别为 758.774 和 758.604 秒，未计建模、编译、恢复和写出。两种程序的启动次数和计时范围不同，L 不报告端到端加速比。</p>
+<tr><td>x 偏振</td><td>43.859 秒</td><td>41.996 秒</td><td>均为 0</td></tr>
+<tr><td>y 偏振</td><td>43.567 秒</td><td>41.722 秒</td><td>均为 0</td></tr></table>
+<p>x 偏振为作业 334097 的三次中位数，y 偏振为作业 334098 的一次测量。原版 x、y 偏振分段执行时间合计分别为 758.774 和 758.604 秒，未计建模、编译、恢复和写出。两种程序的启动次数和计时范围不同，L 不报告端到端加速比。</p>
 <h2>同时模拟两种材料时，怎样避免互相干扰？</h2>
 <p>一个 C++ 程序可以在同一张 GPU 上创建两份仿真。以前第二份仿真会覆盖第一份的材料表和吸收层系数。例如把柱子的逆介电常数从 0.5 换成 0.25 后，第一份仿真也会使用新值。仅过三步，磁场的最大绝对误差就达到 0.345。</p>
 <p>现在每份仿真都单独保存这些数据。测试同时改变了材料、边界、对象创建顺序和 GPU 指令的提交方式。两个网格共 32 份状态，修复后全部逐字节一致。这里用原版的旋度计算函数逐步验证，范围限于这三步。</p>

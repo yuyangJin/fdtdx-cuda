@@ -527,3 +527,26 @@ octave A100 PCIe 40GB，float32，--fmad=false。以下与未修改 fdtdx
 - 334090，M 的 y 偏振六种时间分块参数全程均与原版文件一致。
   另在 334092 对比两种 CUDA 布局的第 1、47、48、49、811 步。
   后五项仅作回归补充，未单独生成原版参考。
+
+## #61 高分辨率 L 的横截面布局和时间分块
+
+参考为未修改 fdtdx 0.6.2，float32。完整场和探测器分别做逐字节检查，
+通过的场（E、H、ψ_E、ψ_H）和两路 complex64 复振幅均为
+array_equal=True、max_abs=0、max_rel=0、nonzero=0。
+
+- 334096，tests/check_time_region.sh，原版 CPU 局部参考，3 步。
+  9×8×97 旧布局、8×80×97 M 布局、8×160×97 L 布局，
+  各两个随机种子。L 在第 24、48、72 层附近覆盖非零吸收历史量，
+  包含两个 z 端点及 x/y 周期边界。6 组全部 18 分量一致。
+- 334099，tests/check_large_planes.sh prefix。L 的 x 偏振 4096 步，
+  比对 tests/data/segment_l_4096.bin。横截面布局 16×7、24×11、
+  32×15、40×19、48×23、64×24、128×24，旧深度布局 32×15，
+  关闭图重放的默认块，9 组全部一致。随后 tests/check_plane_layout.sh
+  对 M 的 x/y 全程 8 次与原版文件核对通过。另有 5 组短步数布局互比通过。
+- 334098，tests/check_large_planes.sh checkpoints。L 的 x 第 18832 步、
+  y 第 16784 步和第 33568 步分别对照 segment_l_18832.bin、
+  segment_l_y_16784.bin、segment_l_y_33568.bin。每份比较 2,211,840,012
+  字节场文件和 16 字节复振幅，全部一致。原版 GPU 分段参考沿用 #54。
+- 334097，tests/check_large_planes.sh full。L 的 x 偏振 33568 步，
+  旧版整网格双缓冲和新默认各三次，六份状态和探测器全部与
+  segment_l_33568.bin 一致。
