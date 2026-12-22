@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "fdtd_kernels.cuh"
 #include "gaussian_plane.cuh"
+#include "pillar.cuh"
 int main(int argc, char** argv) {
   bool gaussian = false;
   int src_z = -1;
@@ -16,7 +17,23 @@ int main(int argc, char** argv) {
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
   std::vector<const char*> positional;
-  for (int ai = 1; ai < argc; ++ai) {
+  const bool native = argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0;
+  if (native) {
+    if (argc != 4 || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
+      std::fprintf(stderr, "usage: %s --pillar-m output.bin x|y\n", argv[0]);
+      return 1;
+    }
+    positional = {argv[1], argv[2]};
+    gaussian = material_first = plane_detector = true;
+    src_z = pillar::source_z;
+    dx = pillar::dx;
+    wavelength = pillar::wavelength;
+    bandwidth = .2;
+    h_offset = .874773204f; // Yee half-cell delay in units of dt for the M grid
+    dt = float(.99 / std::sqrt(3.) * dx / pillar::speed);
+    omega = float(2 * pillar::pi) * float(pillar::speed / wavelength);
+  }
+  for (int ai = native ? argc : 1; ai < argc; ++ai) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
     else if (std::strcmp(argv[ai], "--gaussian-plane") == 0) {
       if (ai + 5 >= argc) return 1;
@@ -70,15 +87,22 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector + record_detector + plane_detector > 1) ||
-      ((plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
+      (!native && (plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
     std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
-  int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
+  int steps = native ? pillar::steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
   fdtdx_cuda::CaseData input_case;
   std::string input_error;
-  if (!fdtdx_cuda::read_case_file(positional[0], input_case, &input_error)) {
+  if (native) {
+    input_case.shape = {pillar::nx, pillar::ny, pillar::nz};
+    int cells = pillar::nx * pillar::ny * pillar::nz;
+    input_case.E.resize(3*cells);
+    input_case.H.resize(3*cells);
+    input_case.psi_E.resize(6*cells);
+    input_case.psi_H.resize(6*cells);
+  } else if (!fdtdx_cuda::read_case_file(positional[0], input_case, &input_error)) {
     std::fprintf(stderr, "%s\n", input_error.c_str());
     return 1;
   }
@@ -105,7 +129,18 @@ int main(int argc, char** argv) {
   std::vector<unsigned char> material_ids;
   float material_values[256] = {};
   int material_count = 0;
-  if (z_profile) {
+  if (native) {
+    const float values[] = {1.f, float(1./(1.45*1.45)), .25f};
+    CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, values, sizeof(values)));
+    float *profiles = nullptr;
+    CUDA_OK(cudaMalloc(&profiles, 12*nz*nf));
+    CUDA_OK(cudaMemset(profiles, 0, 12*nz*nf));
+    pillar::cpml<<<(nz+127)/128,128>>>(profiles, profiles+6*nz);
+    CUDA_OK(cudaGetLastError());
+    CUDA_OK(cudaMemcpyToSymbol(c_a_profile, profiles, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
+    CUDA_OK(cudaMemcpyToSymbol(c_b_profile, profiles+6*nz, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
+    CUDA_OK(cudaFree(profiles));
+  } else if (z_profile) {
     if (nz > MAX_PROFILE_Z) {
       if (z_profile_explicit) {
         std::fprintf(stderr, "--z-profile supports nz <= %d\n", MAX_PROFILE_Z);
@@ -179,7 +214,7 @@ int main(int argc, char** argv) {
     }
   }
   int pml = 0; bool any_active = false; int first_inactive = -1; bool active_after_gap = false;
-  for (int k=0; k<nz/2; ++k) {
+  for (int k=0; !native && k<nz/2; ++k) {
     bool active=false;
     for (int comp=0; comp<6; ++comp) if (b[comp*n+k] != 1.0f) active=true;
     if (active) { if (first_inactive >= 0) active_after_gap = true; any_active = true; }
@@ -189,7 +224,7 @@ int main(int argc, char** argv) {
   else if (any_active) pml = -1;
   else pml = 0;
   bool zero_interior_psi = pml >= 0;
-  if (zero_interior_psi) {
+  if (!native && zero_interior_psi) {
     for (int comp = 0; comp < 6 && zero_interior_psi; ++comp)
       for (int i = 0; i < nx && zero_interior_psi; ++i)
         for (int j = 0; j < ny && zero_interior_psi; ++j) {
@@ -205,7 +240,8 @@ int main(int argc, char** argv) {
   }
   int plane=nx*ny; std::vector<float> src_e, src_h; float *dsrc_e=nullptr,*dsrc_h=nullptr;
   const int source_stride = gaussian ? 1 : plane;
-  if (gaussian) {
+
+  if (!native && gaussian) {
     if (positional.size() < 4 || (std::strcmp(positional[3], "x") && std::strcmp(positional[3], "y")) ||
         src_z < 0 || src_z >= nz || steps <= 0 || steps > INT32_MAX/3) {
       std::fprintf(stderr, "Gaussian plane requires x or y, valid z and positive steps\n");
@@ -234,7 +270,11 @@ int main(int argc, char** argv) {
     src_h = std::move(source.source_h);
   }
   int monitor_z=-1; std::vector<float> phase; float *dphase=nullptr, *dphasor=nullptr; bool have_detector=false;
-  if (positional.size() >= 5) {
+  if (native) {
+    monitor_z = pillar::monitor_z;
+    have_detector = true;
+    phase.resize(2*steps);
+  } else if (positional.size() >= 5) {
     fdtdx_cuda::DetectorData detector;
     std::string detector_error;
     if (!fdtdx_cuda::read_detector_file(positional[4], detector, &detector_error) ||
@@ -255,27 +295,38 @@ int main(int argc, char** argv) {
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
   CUDA_OK(alloc(&dE, E.size()*nf)); CUDA_OK(alloc(&dH,H.size()*nf)); CUDA_OK(alloc(&dpE,pE.size()*nf)); CUDA_OK(alloc(&dpH,pH.size()*nf));
-  CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
+  if (native) {
+    da=db=dik=die=dim=dse=dsh=nullptr;
+  } else {
+    CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
+  }
   CUDA_OK(alloc(&dEo,E.size()*nf)); CUDA_OK(alloc(&dHo,H.size()*nf)); CUDA_OK(alloc(&dpEo,pE.size()*nf)); CUDA_OK(alloc(&dpHo,pH.size()*nf));
   auto positive_zero = [](float x) { return x == 0.0f && !std::signbit(x); };
-  sparse_psi = sparse_psi && z_profile &&
+  sparse_psi = native || (sparse_psi && z_profile &&
       std::all_of(pE.begin(), pE.end(), positive_zero) &&
       std::all_of(pH.begin(), pH.end(), positive_zero) &&
-      std::all_of(b_profile.begin(), b_profile.end(), [](float x) { return std::isfinite(x) && x >= 0; });
+      std::all_of(b_profile.begin(), b_profile.end(), [](float x) { return std::isfinite(x) && x >= 0; }));
   if (sparse_psi) {
     CUDA_OK(cudaMemset(dpEo, 0, pE.size()*nf));
     CUDA_OK(cudaMemset(dpHo, 0, pH.size()*nf));
   }
   std::fprintf(stderr, "psi_storage=%s\n", sparse_psi ? "sparse_updates" : "dense_updates");
   auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
-  CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH)); CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
-  if (z_profile) {
+  CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH));
+  if (!native) {
+    CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
+  }
+  if (native) {
+    CUDA_OK(cudaMalloc(&d_material_id, n));
+    pillar::material<<<(n+255)/256,256>>>(d_material_id);
+    CUDA_OK(cudaGetLastError());
+  } else if (z_profile) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
     CUDA_OK(cudaMemcpy(d_material_id, material_ids.data(), material_ids.size() * sizeof(unsigned char), cudaMemcpyHostToDevice));
   }
   if (gaussian) {
     auto spec = fdtdx_cuda::gaussian_plane(dx, wavelength, bandwidth, .99/std::sqrt(3.),
-                                           plane, h_offset, positional[3][0] == 'y');
+                                           plane, h_offset, (native ? argv[3] : positional[3])[0] == 'y');
     CUDA_OK(alloc(&dsrc_e, 3ull*steps*nf));
     CUDA_OK(alloc(&dsrc_h, 3ull*steps*nf));
     fdtdx_cuda::generate_plane<<<(steps+255)/256,256>>>(spec,dsrc_e,dsrc_h,steps);

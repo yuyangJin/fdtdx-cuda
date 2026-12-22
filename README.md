@@ -145,3 +145,17 @@ build/fdtd_step_kernel /tmp/case.bin /tmp/result.bin 16 /tmp/source.bin
 `tests/precision_cases.json`，规则和误差报告格式在
 `docs/precision_strategy.md`。每次局部优化优先运行前两层，改变数据布局、
 边界、source、detector 或浮点顺序时必须升级到端到端验证。
+
+## 在 A100 上独立运行 HOLO M 矩形柱
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 bash -lc 'source scripts/load_env.sh && build/fdtd_step_kernel --pillar-m /tmp/m-x.bin x'
+```
+
+将末尾的 x 换为 y 可切换偏振。输出路径可自行指定，示例文件保存在计算节点
+/tmp 下。程序写出电磁场和吸收层状态，并在同名 .phasor 文件写出 Ex、Ey
+两个 complex64 复振幅。此模式只需要编译好的程序及 CUDA 运行环境，
+无需网格、材料、光源或探测器输入文件。固定几何尺寸、材料和时间参数见
+src/cuda/pillar.cuh 及 docs/performance_baseline.md 的 #47。

@@ -314,3 +314,32 @@ for pol in x y; do
 done
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G bash -lc 'source scripts/load_env.sh && FDTD_SOURCE_STEPS=16784 python tests/check_upstream_source.py && python tests/compare_plane.py && tests/benchmark_plane.sh'
 ```
+
+## #47 HOLO M 独立 C++/CUDA 入口
+
+--pillar-m 直接构造 400 nm 周期、200×120×600 nm 的居中矩形柱。
+网格间距 5 nm，所有界面恰好落在网格边缘。空气、基底和柱的折射率
+分别为 1、1.45 和 2。每点一个字节存储材料编号，表中保存折射率平方的倒数。
+z 方向两端各 100 层吸收边界，电场和磁场的系数在半格交错的位置计算。
+通过 expm1 保留小量，计算驱动系数时在局部使用与原版编译结果一致的除法。
+光源位于 z=437，波长 633 nm，沿负 z 入射，探测器位于 z=191。
+半格延迟取 M 的固定配置 0.874773204 步。未推广到非对齐几何。
+
+作业 334025 将程序复制到临时目录，在 octave A100-PCIE-40GB 上运行。
+80×80×600、16,784 步、nvcc -O3 --fmad=false -arch=sm_80，场更新 128 线程。
+对比 #45、#46 未修改 fdtdx 0.6.2 的参考文件。x 和 y 偏振的 E、H、
+psi_E、psi_H、两个探测器复数逐字节相同，array_equal=True，最大绝对误差、
+相对误差、差异数均为零。独立路径 y 偏振单次 CLI 5.547 秒。
+下表为 x 偏振同一作业交替执行各三次的中位数，输出均写到节点临时目录。
+
+|范围|#46 读取网格和探测器|#47 独立生成|加速|
+|---|---:|---:|---:|
+|CLI 含初始化和结果写出|6.052 s|5.388 s|1.123×|
+|GPU 时间推进含探测器|4.661 s|4.658 s|1.001×|
+
+总耗时减少 0.664 秒，收益集中在初始化。GPU 时间差与重复测量波动相当。
+测试需要预先生成两偏振的原版参考和旧路径输入，运行独立程序无需这些文件。
+
+```bash
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/run_native_pillar.sh --benchmark
+```

@@ -7,7 +7,7 @@ CXXFLAGS ?= -O3 -std=c++17
 .PHONY: all clean
 all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a
 
-build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) $< build/fdtd_case_io.o -Iinclude -o $@
 
