@@ -1,5 +1,15 @@
 # 当前性能基线
 
+## Profiling 工具权限说明
+
+本项目的 kernel 性能数字使用 CUDA event 记录，编译资源使用 `ptxas -v`。在
+`octave` A100 上尝试使用 Nsight Compute 时，驱动返回
+`ERR_NVGPUCTRPERM`，说明当前作业用户没有访问硬件 performance counters 的
+权限。因此本报告没有伪造 occupancy、cache hit rate 或 SM throughput 数字。
+可以确认的资源信息是 native time-block E/H kernel 分别约使用 31/39 个寄存器，
+无 register spill。后续如果管理员开放计数器权限，可以在相同复现命令上补充
+Nsight 指标，而无需改变代码或精度基线。
+
 ## 双 GPU 偏振并发
 
 M 规模的 x 偏振和 y 偏振是两个彼此独立的 FDTD 仿真。`--dual-gpu` 将它们
