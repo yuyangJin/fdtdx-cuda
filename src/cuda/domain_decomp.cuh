@@ -149,9 +149,12 @@ __global__ void update_sparse_z_profile(
     const float cy = (dzHx + p2) - dxHz;
     const float cz = dxHy - dyHx;
     const float ie = c_inv_eps_values[material_id[q]];
-    field_out[q] = E_in[q] + (c * ie) * cx;
-    field_out[N + q] = E_in[N + q] + (c * ie) * cy;
-    field_out[2 * N + q] = E_in[2 * N + q] + (c * ie) * cz;
+    // Keep the multiplication order used by update_e_kernel when
+    // material_first is false.  This matters for bitwise source-domain
+    // comparisons once very small source-generated fields propagate.
+    field_out[q] = E_in[q] + (c * cx) * ie;
+    field_out[N + q] = E_in[N + q] + (c * cy) * ie;
+    field_out[2 * N + q] = E_in[2 * N + q] + (c * cz) * ie;
     if (source != nullptr && k == source_z_local) {
       const int p = i * ny + j;
       field_out[q] += source[3 * source_step + 0 * nx * ny + p];
@@ -185,6 +188,96 @@ __global__ void update_sparse_z_profile(
       field_out[q] += source[3 * source_step + 0 * nx * ny + p];
       field_out[N + q] += source[3 * source_step + 1 * nx * ny + p];
       field_out[2 * N + q] += source[3 * source_step + 2 * nx * ny + p];
+    }
+  }
+}
+
+// Correctness-only variant. Each GPU launches the same global q sequence as
+// the full-domain kernel and maps an owned global z plane into local storage.
+// The arithmetic is intentionally written in the same form as update_e_kernel
+// and update_h_kernel. This is useful for isolating floating-point ordering
+// from the communication layout before attempting a faster sparse launch.
+template<bool Electric>
+__global__ void update_global_q_sparse_z_profile(
+    const float* __restrict__ opposite, const float* __restrict__ psi_in,
+    const float* __restrict__ a, const float* __restrict__ b,
+    const float* __restrict__ field_in, const unsigned char* __restrict__ material_id,
+    float* __restrict__ field_out, float* __restrict__ psi_out,
+    const float* __restrict__ source, int source_z, int source_step,
+    int source_plane, int nx, int ny, int nz_global, int domain_offset,
+    int owned, int nz_local, float c) {
+  const int q_global = blockIdx.x * blockDim.x + threadIdx.x;
+  const int plane = nx * ny;
+  const int n_global = plane * nz_global;
+  if (q_global >= n_global) return;
+  const int k = q_global % nz_global;
+  if (k < domain_offset || k >= domain_offset + owned) return;
+  const int p = q_global / nz_global;
+  const int i = p / ny, j = p - i * ny;
+  const int lk = k - domain_offset + 1;
+  const int q = p * nz_local + lk;
+  const int N = plane * nz_local;
+  const int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
+  const int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
+  const int qm_i = (im * ny + j) * nz_local + lk;
+  const int qm_j = (i * ny + jm) * nz_local + lk;
+  const int qp_i = (ip * ny + j) * nz_local + lk;
+  const int qp_j = (i * ny + jp) * nz_local + lk;
+  const int qm_k = q - 1, qp_k = q + 1;
+  if constexpr (Electric) {
+    const float h0 = opposite[q], h1 = opposite[N + q], h2 = opposite[2 * N + q];
+    const float dyHz = h2 - opposite[2 * N + qm_j];
+    const float dzHy = h1 - opposite[N + qm_k];
+    const float dzHx = h0 - opposite[qm_k];
+    const float dxHz = h2 - opposite[2 * N + qm_i];
+    const float dxHy = h1 - opposite[N + qm_i];
+    const float dyHx = h0 - opposite[qm_j];
+    const int profile = 2 * nz_local + lk;
+    float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
+    if (a[profile] != 0.0f) {
+      p1 = b[profile] * psi_in[N + q] + a[profile] * dzHy;
+      p2 = b[profile] * psi_in[2 * N + q] + a[profile] * dzHx;
+      psi_out[N + q] = p1;
+      psi_out[2 * N + q] = p2;
+    }
+    const float cx = (dyHz + p0) - (dzHy + p1);
+    const float cy = (dzHx + p2) - (dxHz + p0);
+    const float cz = (dxHy + p0) - (dyHx + p0);
+    const float ie = c_inv_eps_values[material_id[q]];
+    field_out[q] = field_in[q] + (c * cx) * ie;
+    field_out[N + q] = field_in[N + q] + (c * cy) * ie;
+    field_out[2 * N + q] = field_in[2 * N + q] + (c * cz) * ie;
+    if (source != nullptr && k == source_z) {
+      field_out[q] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[N + q] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[2 * N + q] += source[(source_step * 3 + 2) * source_plane + p];
+    }
+  } else {
+    const float e0 = opposite[q], e1 = opposite[N + q], e2 = opposite[2 * N + q];
+    const float dyEz = opposite[2 * N + qp_j] - e2;
+    const float dzEy = opposite[N + qp_k] - e1;
+    const float dzEx = opposite[qp_k] - e0;
+    const float dxEz = opposite[2 * N + qp_i] - e2;
+    const float dxEy = opposite[N + qp_i] - e1;
+    const float dyEx = opposite[qp_j] - e0;
+    const int profile = 5 * nz_local + lk;
+    float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
+    if (a[profile] != 0.0f) {
+      p1 = b[profile] * psi_in[N + q] + a[profile] * dzEy;
+      p2 = b[profile] * psi_in[2 * N + q] + a[profile] * dzEx;
+      psi_out[N + q] = p1;
+      psi_out[2 * N + q] = p2;
+    }
+    const float cx = (dyEz + p0) - (dzEy + p1);
+    const float cy = (dzEx + p2) - (dxEz + p0);
+    const float cz = (dxEy + p0) - (dyEx + p0);
+    field_out[q] = field_in[q] - c * cx;
+    field_out[N + q] = field_in[N + q] - c * cy;
+    field_out[2 * N + q] = field_in[2 * N + q] - c * cz;
+    if (source != nullptr && k == source_z) {
+      field_out[q] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[N + q] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[2 * N + q] += source[(source_step * 3 + 2) * source_plane + p];
     }
   }
 }

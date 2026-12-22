@@ -63,7 +63,28 @@ full-domain CUDA reference 逐位一致，第 67 步开始出现约 `1e-32` 的 
 的 component-major 局部数组。该方案在真实 M source 输入上 128 步即出现首个
 E/H 差异，约为 `1e-18` 量级，因此没有提交为正式实现。它说明仅保持线程编号
 还不足以保证与完整域 kernel 的逐位浮点执行顺序一致。实验代码已撤回，当前稳定
-代码仍然只把无 source 的 z 域分解作为验证通过的原型。
+代码仍然把这个方案作为正确性验证路径，而非生产性能路径。
+
+随后定位到一个独立的设备初始化错误。CUDA constant memory 在每张 GPU 上各自
+独立，之前只给 GPU0 写入了材料倒数表，GPU1 上的表为零。修复为每张设备分别
+初始化材料表后，加入了全局 q 正确性 kernel 和 source 精度 runner。该 kernel
+让每张 GPU 按完整域的全局 q 线程编号计算，再把本 GPU 拥有的 z 平面写入局部
+component-major 数组，并使用 pack/unpack 交换 component-major halo。
+
+真实 M 输入的结果如下。
+
+| 步数 | E | H | 结果 |
+|---:|---|---|---|
+| 2 | bitwise passed | bitwise passed | passed |
+| 128 | bitwise passed | bitwise passed | passed |
+| 1,024 | bitwise passed | bitwise passed | passed |
+| 4,096 | bitwise passed | bitwise passed | passed |
+| 16,784 | bitwise passed | bitwise passed | passed |
+
+这条路径每个 GPU 都启动完整 global-q 网格，并在 kernel 内跳过非本域平面，
+因此它证明了 source 场景的浮点一致性和 halo 方案，暂时没有代表高性能多 GPU
+实现。后续生产优化需要在保留这个精度回归的前提下减少无效线程，同时继续验证
+逐位一致性。
 
 ## 已测试但没有纳入正式代码的方案
 
