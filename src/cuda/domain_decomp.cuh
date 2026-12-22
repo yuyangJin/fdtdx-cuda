@@ -290,4 +290,95 @@ __global__ void update_global_q_sparse_z_profile(
   }
 }
 
+// Plane-major counterpart of the global-q kernel. The local field layout is
+// [z][x,y][component], so one halo plane is contiguous and can be transferred
+// with one peer copy. The curl expressions intentionally match the component-
+// major global-q kernel above.
+template<bool Electric>
+__global__ void update_global_q_interleaved_z_profile(
+    const float* __restrict__ opposite, const float* __restrict__ psi_in,
+    const float* __restrict__ a, const float* __restrict__ b,
+    const float* __restrict__ field_in, const unsigned char* __restrict__ material_id,
+    float* __restrict__ field_out, float* __restrict__ psi_out,
+    const float* __restrict__ source, int source_z, int source_step,
+    int source_plane, int nx, int ny, int nz_global, int domain_offset,
+    int owned, int nz_local, float c) {
+  const int plane = nx * ny;
+  const int local_cell = blockIdx.x * blockDim.x + threadIdx.x;
+  const int owned_cells = plane * owned;
+  if (local_cell >= owned_cells) return;
+  const int owned_k = local_cell / plane;
+  const int p = local_cell - owned_k * plane;
+  const int lk = owned_k + 1;
+  const int gk = domain_offset + owned_k;
+  const int q = lk * plane + p;
+  const int im = prev_periodic(p / ny, nx), jm = prev_periodic(p % ny, ny);
+  const int ip = next_periodic(p / ny, nx), jp = next_periodic(p % ny, ny);
+  const int i = p / ny, j = p - i * ny;
+  const int qm_i = lk * plane + im * ny + j;
+  const int qm_j = lk * plane + i * ny + jm;
+  const int qp_i = lk * plane + ip * ny + j;
+  const int qp_j = lk * plane + i * ny + jp;
+  const int qm_k = (lk - 1) * plane + p;
+  const int qp_k = (lk + 1) * plane + p;
+  if constexpr (Electric) {
+    const float h0 = opposite[3 * q + 0], h1 = opposite[3 * q + 1], h2 = opposite[3 * q + 2];
+    const float dyHz = h2 - opposite[3 * qm_j + 2];
+    const float dzHy = h1 - opposite[3 * qm_k + 1];
+    const float dzHx = h0 - opposite[3 * qm_k + 0];
+    const float dxHz = h2 - opposite[3 * qm_i + 2];
+    const float dxHy = h1 - opposite[3 * qm_i + 1];
+    const float dyHx = h0 - opposite[3 * qm_j + 0];
+    const int profile = 2 * nz_local + lk;
+    const float p0 = 0.0f;
+    float p1 = 0.0f, p2 = 0.0f;
+    if (a[profile] != 0.0f) {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
+    const float cx = (dyHz + p0) - (dzHy + p1);
+    const float cy = (dzHx + p2) - (dxHz + p0);
+    const float cz = (dxHy + p0) - (dyHx + p0);
+    const float ie = c_inv_eps_values[material_id[q]];
+    field_out[3 * q + 0] = field_in[3 * q + 0] + (c * cx) * ie;
+    field_out[3 * q + 1] = field_in[3 * q + 1] + (c * cy) * ie;
+    field_out[3 * q + 2] = field_in[3 * q + 2] + (c * cz) * ie;
+    if (source != nullptr && gk == source_z) {
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    }
+  } else {
+    const float e0 = opposite[3 * q + 0], e1 = opposite[3 * q + 1], e2 = opposite[3 * q + 2];
+    const float dyEz = opposite[3 * qp_j + 2] - e2;
+    const float dzEy = opposite[3 * qp_k + 1] - e1;
+    const float dzEx = opposite[3 * qp_k + 0] - e0;
+    const float dxEz = opposite[3 * qp_i + 2] - e2;
+    const float dxEy = opposite[3 * qp_i + 1] - e1;
+    const float dyEx = opposite[3 * qp_j + 0] - e0;
+    const int profile = 5 * nz_local + lk;
+    const float p0 = 0.0f;
+    float p1 = 0.0f, p2 = 0.0f;
+    if (a[profile] != 0.0f) {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
+    const float cx = (dyEz + p0) - (dzEy + p1);
+    const float cy = (dzEx + p2) - (dxEz + p0);
+    const float cz = (dxEy + p0) - (dyEx + p0);
+    field_out[3 * q + 0] = field_in[3 * q + 0] - c * cx;
+    field_out[3 * q + 1] = field_in[3 * q + 1] - c * cy;
+    field_out[3 * q + 2] = field_in[3 * q + 2] - c * cz;
+    if (source != nullptr && gk == source_z) {
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    }
+  }
+}
+
 }  // namespace domain_decomp
