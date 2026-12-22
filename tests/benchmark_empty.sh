@@ -14,7 +14,7 @@ reject() {
 }
 reject --bic-m --full-grid
 reject --bic-s --empty --full-grid --full-grid
-reject --pillar-m --empty
+reject --pillar-m --empty --width-nm 50 50
 reject --bic-m --tilt-deg 0 --empty
 for size in s m; do
   side=40

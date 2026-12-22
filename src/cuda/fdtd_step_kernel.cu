@@ -66,9 +66,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
         planes = option == "--plane-layout";
       } else if (spectrum && option == "--scalar-spectrum" && !scalar_spectrum) {
         scalar_spectrum = true;
-      } else if (spectrum && option == "--full-grid" && !full_grid) {
+      } else if (option == "--full-grid" && !full_grid) {
         full_grid = true;
-      } else if (spectrum && option == "--empty" && !empty && !tilt_set) {
+      } else if (option == "--empty" && !empty && !tilt_set && !rectangle_set && !large && !xl) {
+        if (!spectrum) rectangle = {0.,0.};
         empty = true;
       } else if (spectrum && option == "--tilt-deg" && !empty && !tilt_set && i+1 < argc) {
         tilt_set = true;
@@ -77,7 +78,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
         errno = 0;
         tilt = std::strtod(token, &end);
         valid = !errno && token != end && !*end && std::isfinite(tilt);
-      } else if (!spectrum && option == "--width-nm" && !rectangle_set && i+2 < argc) {
+      } else if (!spectrum && !empty && option == "--width-nm" && !rectangle_set && i+2 < argc) {
         rectangle_set = true;
         for (double* side : {&rectangle.width_x_nm, &rectangle.width_y_nm}) {
           const char* token = argv[++i];
@@ -526,7 +527,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (uniform) {
     CUDA_OK(cudaMalloc(&line,4*nz*nf));
     CUDA_OK(cudaMalloc(&samples,steps*nf));
-    CUDA_OK(cudaMalloc(&wave_tile,std::min(steps,tile_steps)*bic::waves*sizeof(float2)));
+    if (spectrum) CUDA_OK(cudaMalloc(&wave_tile,std::min(steps,tile_steps)*bic::waves*sizeof(float2)));
   }
   cudaStream_t stream = nullptr;
   CUDA_OK(cudaStreamCreate(&stream));
@@ -609,12 +610,19 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   };
   if (uniform) {
     const int pol = argv[3][0] == 'y';
-    if (pol) bic::advance_empty<true><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+    if (!spectrum) {
+      if (pol) bic::advance_empty<true,false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+      else bic::advance_empty<false,false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+    } else if (pol) bic::advance_empty<true><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
     else bic::advance_empty<false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
     CUDA_OK(cudaGetLastError());
     bic::expand_empty<<<(n+255)/256,256,0,stream>>>(line,n,nz,pol,dE,dH,dpE,dpH);
     CUDA_OK(cudaGetLastError());
-    for (int base=0; base<steps; base+=tile_steps) {
+    if (!spectrum) {
+      if (small) bic::empty_pillar_phasor<true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
+      else bic::empty_pillar_phasor<false><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
+      CUDA_OK(cudaGetLastError());
+    } else for (int base=0; base<steps; base+=tile_steps) {
       const int count = std::min(tile_steps,steps-base);
       const int blocks = (count*bic::waves+127)/128;
       if (small) bic::empty_phases<true><<<blocks,128,0,stream>>>(
@@ -870,9 +878,10 @@ static int run_pillar_response(int argc, char** argv, const char* mode) {
     const auto path = prefix+"."+pol, bare = path+".empty";
     const char* args[] = {argv[0],mode,path.c_str(),pol,"--width-nm",
                           argc == 6 ? argv[4] : nullptr,argc == 6 ? argv[5] : nullptr};
-    const char* reference[] = {argv[0],mode,bare.c_str(),pol,"--width-nm","0","0"};
+    const bool line = !std::strcmp(mode,"--pillar-s") || !std::strcmp(mode,"--pillar-m");
+    const char* reference[] = {argv[0],mode,bare.c_str(),pol,line ? "--empty" : "--width-nm","0","0"};
     fdtdx_cuda::PillarPhasor pillar{}, empty{};
-    if (simulate(argc+1,args,nullptr,&pillar) || simulate(7,reference,nullptr,&empty)) return 1;
+    if (simulate(argc+1,args,nullptr,&pillar) || simulate(line ? 5 : 7,reference,nullptr,&empty)) return 1;
     if (!fdtdx_cuda::pillar_response(pillar,empty,i,responses[i])) {
       std::fprintf(stderr,"invalid reference or nonfinite response for %s\n",pol);
       return 1;

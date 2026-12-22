@@ -562,3 +562,28 @@ for size in l xl; do
   srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c4 tests/check_response_checkpoints.sh "$size"
 done
 ```
+
+### 单柱空基底的单列计算
+
+S 和 M 的双偏振入口默认只在空基底时使用单列传播。每层的材料与激励
+完全相同，初场为零，横向周期边界保证每列在同一步仍相同。GPU 用一个
+线程块更新所有深度，最后再把状态展开至全部横向网格点。探测器仍按
+原版的分组和顺序计算浮点和。非空柱、L、XL 保留三维参考路径。
+
+```bash
+source scripts/load_env.sh
+make build/fdtd_step_kernel
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --pillar-m build/bare x --empty
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_pillar_empty.sh
+```
+
+单独计算空基底时可追加 `--full-grid` 用三维算法交叉检查。显式设置
+缓冲区、时间分块、布局或图选项也会切回三维路径。`--empty` 不接受
+`--width-nm`。若已将 #72 的可执行文件保存到 build/v72，可在同一卡上
+比较两个版本完整运行的耗时以及全部九个输出文件。
+
+```bash
+for size in s m; do
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/benchmark_response_empty.sh "$size" build/v72/fdtd_step_kernel
+done
+```

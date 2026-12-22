@@ -4,9 +4,43 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–72</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–73</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
-<h2>完整任务 · 两种入射偏振，各算一次有柱和一次空基底</h2>
+<h2>完整任务 · 空基底只推进一列后的实测</h2>
+<table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
+<tr><td>S · 首次</td><td>35.566 秒</td><td>1.243 秒</td><td>28.61 倍</td></tr>
+<tr><td>S · 复测</td><td>37.245 秒</td><td>0.875 秒</td><td>42.57 倍</td></tr>
+<tr><td>M · 5 nm</td><td>220.705 秒</td><td>6.741 秒</td><td>32.74 倍</td></tr>
+</table>
+<p>每档都包含两个偏振、两种几何和六项计算结果。每行在同一张卡上运行原版一次和 CUDA 三次，CUDA 取中位数。作业 334190 和 334198 的 S 档波动较大，两组都列出。M 来自作业 334192。CUDA 写出四份完整场，原版只导出指标。</p>
+<p>为了单独衡量这次改动，在同一张卡上交替执行前后两个 CUDA 程序，每种三次。完整任务中位数在 S 从 1.598 降到 1.236 秒，在 M 从 11.859 降到 6.592 秒。两种程序生成的九个文件全部逐字节相同。</p>
+<h2>为什么空基底只需算一列？</h2>
+<figure><div class="scroll"><svg viewBox="0 0 960 340" role="img" aria-label="相同入射波在空基底中处处相同，介质柱会在横向产生差异">
+<defs>
+<pattern id="cells73" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#8fa9bd"/></pattern>
+<g id="grid73">
+<rect width="360" height="220" fill="#eff6ff"/>
+<rect y="160" width="360" height="60" fill="#a4d3e5"/>
+<path d="M0 30H360" stroke="#be501b" stroke-width="4"/>
+<path d="M40 34v36m0 0l-6-9m6 9l6-9M180 34v36m0 0l-6-9m6 9l6-9M320 34v36m0 0l-6-9m6 9l6-9" stroke="#be501b" stroke-width="2" fill="none"/>
+<path d="M0 190H360" stroke="#20558a" stroke-width="3" stroke-dasharray="9 4"/>
+</g>
+</defs>
+<text x="60" y="27">空基底 · 横向处处相同</text>
+<text x="534" y="27">有柱结构 · 柱内与柱外传播不同</text>
+<g transform="translate(60 52)">
+<use href="#grid73"/><path fill="#ffbb61" fill-opacity=".66" d="M160 0h20v220h-20z"/>
+<rect width="360" height="220" fill="url(#cells73)"/>
+<path d="M0 124H360M0 144H360" stroke="#0a7064" stroke-width="3"/>
+<text x="0" y="252">每个深度只保留一格，最终复制到整层</text>
+</g>
+<g transform="translate(534 52)">
+<use href="#grid73"/><rect x="90" y="80" width="180" height="80" fill="#80c6bc"/>
+<rect width="360" height="220" fill="url(#cells73)"/>
+<path d="M0 124H60C100 124 96 104 135 104H225C264 104 260 124 300 124H360M0 144H60C100 144 96 124 135 124H225C264 124 260 144 300 144H360" fill="none" stroke="#0a7064" stroke-width="3"/>
+<text x="0" y="252">同一深度的场值不同，仍计算整个横截面</text>
+</g></svg></div><figcaption>纵截面示意。橙色为入射波，蓝色虚线为探测面。绿色波前说明横向相位差，不代表数值仿真结果。空基底使用橙色竖列计算，电场与磁场每次交替更新后同步。只要光源、材料或初始场随横向位置变化，就不能直接采用这项简化。</figcaption></figure>
+<h2>优化前的完整任务 · 空基底也按三维网格计算</h2>
 <table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm</td><td>35.125 秒</td><td>1.214 秒</td><td>28.93 倍</td></tr>
 <tr><td>M · 5 nm</td><td>221.709 秒</td><td>11.799 秒</td><td>18.79 倍</td></tr></table>
