@@ -5,11 +5,13 @@
 namespace time_block {
 // A slab spans the entire periodic xy
 // plane, so it needs no halo exchanges along x and y.
-template<bool Electric, int PlaneSide = 0, bool Sample = false, bool MaterialFirst = true>
+template<bool Electric, int PlaneSide = 0, bool Sample = false, bool MaterialFirst = true,
+         bool HasSource = true>
 __global__ void update(float* field, const float* opposite, float* psi,
                        const unsigned char* material, const float* a, const float* b,
                        const float* source, int step, pillar::Grid g,
-                       int begin, int end, float c, float* samples = nullptr) {
+                       int begin, int end, float c, float* samples = nullptr,
+                       const int* step_base = nullptr) {
   constexpr bool Planes = PlaneSide != 0;
   constexpr int row = Planes ? PlaneSide : 1;
   // Plane blocks exactly divide the transverse area, so all lanes share
@@ -58,7 +60,12 @@ __global__ void update(float* field, const float* opposite, float* psi,
     float value = Electric
         ? (MaterialFirst ? old + (c*eps_inv)*curl : old + (c*curl)*eps_inv)
         : old - c*curl;
-    if (k == g.source_z) value += source[3*step+component];
+    if constexpr (HasSource) {
+      if (k == g.source_z && source != nullptr) {
+        const int source_step = step_base == nullptr ? step : *step_base + step;
+        value += source[3*source_step+component];
+      }
+    }
     return value;
   };
   field[q]=advance(field[q],cx,0);

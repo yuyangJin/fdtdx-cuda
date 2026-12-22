@@ -490,6 +490,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
   float *generic_source_e_d = nullptr, *generic_source_h_d = nullptr;
+  int *generic_step_base_d = nullptr;
+  int *generic_step_base_h = nullptr;
   unsigned char* d_material_id = nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
@@ -573,6 +575,13 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     CUDA_OK(cudaMalloc(&generic_source_h_d, generic_source_h.size() * sizeof(float)));
     CUDA_OK(cudaMemcpy(generic_source_e_d, generic_source_e.data(), generic_source_e.size() * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_OK(cudaMemcpy(generic_source_h_d, generic_source_h.data(), generic_source_h.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMalloc(&generic_step_base_d, sizeof(int)));
+    CUDA_OK(cudaMemset(generic_step_base_d, 0, sizeof(int)));
+    const int batch_count = (steps + generic_time_block_depth - 1) / generic_time_block_depth;
+    CUDA_OK(cudaHostAlloc(reinterpret_cast<void**>(&generic_step_base_h),
+                          static_cast<size_t>(batch_count) * sizeof(int), cudaHostAllocPortable));
+    for (int batch = 0; batch < batch_count; ++batch)
+      generic_step_base_h[batch] = batch * generic_time_block_depth;
   }
   float* d_omega = nullptr;
   const size_t phasor_size = spectrum ? bic::output_floats : 4;
@@ -854,23 +863,35 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       for (int left = 0; left < nz; left += slab_width) {
         const int right = std::min(nz, left + slab_width);
         for (int local_t = 0; local_t < count; ++local_t) {
-          const int step = base + local_t;
+          const int step = generic_uniform_source ? local_t : base + local_t;
           const int e0 = std::max(0, left - step);
           const int e1 = right == nz ? nz : std::min(nz, right - step);
           const int h0 = std::max(0, left - step - 1);
           const int h1 = right == nz ? nz : std::min(nz, right - step - 1);
           if (e1 > e0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (e1-e0+slab_width-1)/slab_width);
-            time_block::update<true, 0, false, false><<<launch,block,0,stream>>>(
-                dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
-                generic_source_e_d,step,generic_grid,e0,e1,c);
+            if (generic_uniform_source) {
+              time_block::update<true, 0, false, false, true><<<launch,block,0,stream>>>(
+                  dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
+                  generic_source_e_d,step,generic_grid,e0,e1,c,nullptr,generic_step_base_d);
+            } else {
+              time_block::update<true, 0, false, false, false><<<launch,block,0,stream>>>(
+                  dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
+                  nullptr,step,generic_grid,e0,e1,c);
+            }
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (h1 > h0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (h1-h0+slab_width-1)/slab_width);
-            time_block::update<false, 0, false, false><<<launch,block,0,stream>>>(
-                dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
-                generic_source_h_d,step,generic_grid,h0,h1,c);
+            if (generic_uniform_source) {
+              time_block::update<false, 0, false, false, true><<<launch,block,0,stream>>>(
+                  dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
+                  generic_source_h_d,step,generic_grid,h0,h1,c,nullptr,generic_step_base_d);
+            } else {
+              time_block::update<false, 0, false, false, false><<<launch,block,0,stream>>>(
+                  dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
+                  nullptr,step,generic_grid,h0,h1,c);
+            }
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
         }
@@ -878,21 +899,37 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       return cudaSuccess;
     };
     cudaGraphExec_t time_graph = nullptr;
-    // Source values are indexed by the host step. A captured graph would
-    // retain the first batch's step arguments, so source runs use direct
-    // launches until a parameterized graph path is implemented.
-    if (steps >= 2 * batch_depth && !generic_uniform_source) {
+    // Source runs use a device-resident batch base. The graph captures local
+    // step numbers and reads the current base on every replay, so source
+    // indexing remains dynamic without rebuilding the graph.
+    if (steps >= 2 * batch_depth) {
       cudaGraph_t graph = nullptr;
+      int zero_base = 0;
+      if (generic_uniform_source)
+        CUDA_OK(cudaMemcpy(generic_step_base_d, &zero_base, sizeof(zero_base), cudaMemcpyHostToDevice));
       CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
       CUDA_OK(enqueue_time_batch(0, batch_depth));
       CUDA_OK(cudaStreamEndCapture(stream, &graph));
       CUDA_OK(cudaGraphInstantiate(&time_graph, graph, nullptr, nullptr, 0));
       CUDA_OK(cudaGraphDestroy(graph));
       int base = 0;
-      for (; base + batch_depth <= steps; base += batch_depth)
+      for (; base + batch_depth <= steps; base += batch_depth) {
+        if (generic_uniform_source)
+          CUDA_OK(cudaMemcpyAsync(generic_step_base_d, &generic_step_base_h[base / batch_depth],
+                                  sizeof(base), cudaMemcpyHostToDevice, stream));
         CUDA_OK(cudaGraphLaunch(time_graph, stream));
-      if (base < steps) CUDA_OK(enqueue_time_batch(base, steps-base));
+      }
+      if (base < steps) {
+        if (generic_uniform_source)
+          CUDA_OK(cudaMemcpyAsync(generic_step_base_d, &generic_step_base_h[base / batch_depth],
+                                  sizeof(base), cudaMemcpyHostToDevice, stream));
+        CUDA_OK(enqueue_time_batch(base, steps-base));
+      }
     } else {
+      if (generic_uniform_source) {
+        int zero_base = 0;
+        CUDA_OK(cudaMemcpy(generic_step_base_d, &zero_base, sizeof(zero_base), cudaMemcpyHostToDevice));
+      }
       CUDA_OK(enqueue_time_batch(0, steps));
     }
     CUDA_OK(cudaStreamSynchronize(stream));
@@ -1054,7 +1091,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(generic_profiles); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(generic_source_e_d); cudaFree(generic_source_h_d); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(generic_profiles); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(generic_source_e_d); cudaFree(generic_source_h_d); cudaFree(generic_step_base_d); cudaFreeHost(generic_step_base_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
 
 static int run_pillar_response(int argc, char** argv, const char* mode) {
