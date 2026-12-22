@@ -145,12 +145,12 @@ plane-major async 在完整 M 长序列上约比 component-major async 快 1.16 
 | psi_E | True | 0 | 0 | 0 |
 | psi_H | True | 0 | 0 | 0 |
 
-A100 测量中，多 GPU CLI 初始化约 3.69 秒，完整计算循环约 5.56 秒，其中 E
-阶段 2.78 秒，H 阶段 2.78 秒，输出准备约 0.17 秒，输出写入约 0.20 秒。单
+A100 测量中，多 GPU CLI 初始化约 3.58 秒，完整计算循环约 3.95 秒，其中 E
+阶段 1.99 秒，H 阶段 1.96 秒，输出准备约 0.16 秒，输出写入约 0.21 秒。单
 GPU CUDA kernel 约 4.36 秒，单 GPU CUDA CLI wall time 约 8.30 秒。多 GPU CLI
-最新完整 wall time 约 9.62 秒，计算循环约为单 GPU kernel 的 0.78 倍，完整
-wall time 约为单 GPU CLI 的 0.87 倍。通信、每步同步和多 GPU 初始化开销超过了
-双 GPU 的计算收益，因此该 CLI 目前作为可运行的精度正确原型，不能计入正式加速比。
+最新完整 wall time 约 7.90 秒，计算循环约为单 GPU kernel 的 1.10 倍，完整
+wall time 约为单 GPU CLI 的 1.05 倍。计算循环已经观察到稳定的双 GPU 收益，
+初始化和输出仍然占据较大比例。
 
 另外直接使用未修改 fdtdx reference 重新生成了 1,024 步结果，再比较多 GPU CLI
 输出。E、H、psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、
@@ -158,8 +158,9 @@ wall time 约为单 GPU CLI 的 0.87 倍。通信、每步同步和多 GPU 初�
 
 source 只在包含 source plane 的 GPU 上分配和复制，另一张 GPU 使用空 source
 指针。CLI 直接复用 `SourceData` 的只读缓冲区，避免额外复制约 2.5 GB 的 host
-source 数组。该改动保持 1,024 步和 16,784 步 bitwise 结果不变，16,784 步
-wall time 一次复测为 9.62 秒。整体瓶颈仍然是每个时间步的 halo 同步。
+source 数组。该改动保持 1,024 步和 16,784 步 bitwise 结果不变。随后移除了
+每个半步创建的临时 host thread，改为直接向两个 GPU stream enqueue。16,784 步
+wall time 一次复测为 7.90 秒。当前瓶颈主要是初始化和每个时间步的 halo 同步。
 
 ## 已测试但没有纳入正式代码的方案
 
