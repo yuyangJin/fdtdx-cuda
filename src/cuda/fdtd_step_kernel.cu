@@ -484,8 +484,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     }
   }
   if (generic_time_block_width &&
-      (have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
-    std::fprintf(stderr, "--generic-time-block currently supports no detector, checkpoint, or trace output\n");
+      (!checkpoint_prefix.empty() || trace_enabled)) {
+    std::fprintf(stderr, "--generic-time-block currently supports no checkpoint or trace output\n");
     return 1;
   }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
@@ -859,11 +859,30 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     const pillar::Grid generic_grid{nx, ny, nz, 0, steps, src_z, -1, 0.0};
     const dim3 block(slab_width, 128 / slab_width);
     const dim3 grid_xy(ny / block.y, nx);
+    auto record_generic_detector = [&](int detector_step) -> cudaError_t {
+      if (!have_detector) return cudaSuccess;
+      if (plane_detector) {
+        measure_plane(detector_step);
+      } else if (fast_detector) {
+        phasor_record_kernel<<<detector_blocks,detector_threads,0,stream>>>(
+            dE,drecord,monitor_z,nx,ny,nz,0);
+        phasor_finalize_records_kernel<<<1,1,0,stream>>>(
+            drecord,dphasor,dphase,detector_step,plane);
+      } else if (record_detector) {
+        phasor_record_kernel<<<detector_blocks,detector_threads,0,stream>>>(
+            dE,drecord,monitor_z,nx,ny,nz,detector_step);
+      } else {
+        phasor_kernel<<<1,1,0,stream>>>(
+            dE,dphasor,dphase,monitor_z,nx,ny,nz,detector_step);
+      }
+      return cudaGetLastError();
+    };
     auto enqueue_time_batch = [&](int base, int count) -> cudaError_t {
       for (int left = 0; left < nz; left += slab_width) {
         const int right = std::min(nz, left + slab_width);
         for (int local_t = 0; local_t < count; ++local_t) {
-          const int step = generic_uniform_source ? local_t : base + local_t;
+          const bool indexed_source = generic_uniform_source && !have_detector;
+          const int step = indexed_source ? local_t : base + local_t;
           const int e0 = std::max(0, left - step);
           const int e1 = right == nz ? nz : std::min(nz, right - step);
           const int h0 = std::max(0, left - step - 1);
@@ -871,9 +890,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
           if (e1 > e0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (e1-e0+slab_width-1)/slab_width);
             if (generic_uniform_source) {
+              const int* step_base = indexed_source ? generic_step_base_d : nullptr;
               time_block::update<true, 0, false, false, true><<<launch,block,0,stream>>>(
                   dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
-                  generic_source_e_d,step,generic_grid,e0,e1,c,nullptr,generic_step_base_d);
+                  generic_source_e_d,step,generic_grid,e0,e1,c,nullptr,step_base);
             } else {
               time_block::update<true, 0, false, false, false><<<launch,block,0,stream>>>(
                   dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
@@ -881,12 +901,16 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
             }
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
+          if (have_detector && monitor_z >= e0 && monitor_z < e1) {
+            if (auto err = record_generic_detector(base + local_t); err != cudaSuccess) return err;
+          }
           if (h1 > h0) {
             const dim3 launch(grid_xy.x, grid_xy.y, (h1-h0+slab_width-1)/slab_width);
             if (generic_uniform_source) {
+              const int* step_base = indexed_source ? generic_step_base_d : nullptr;
               time_block::update<false, 0, false, false, true><<<launch,block,0,stream>>>(
                   dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
-                  generic_source_h_d,step,generic_grid,h0,h1,c,nullptr,generic_step_base_d);
+                  generic_source_h_d,step,generic_grid,h0,h1,c,nullptr,step_base);
             } else {
               time_block::update<false, 0, false, false, false><<<launch,block,0,stream>>>(
                   dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
@@ -902,7 +926,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // Source runs use a device-resident batch base. The graph captures local
     // step numbers and reads the current base on every replay, so source
     // indexing remains dynamic without rebuilding the graph.
-    if (steps >= 2 * batch_depth) {
+    if (steps >= 2 * batch_depth && !have_detector) {
       cudaGraph_t graph = nullptr;
       int zero_base = 0;
       if (generic_uniform_source)
