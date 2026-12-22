@@ -107,7 +107,8 @@ def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_
                                          reset_container=begin == 0, record_detectors=True,
                                          start_time=begin, end_time=end, show_progress=False)
         f = out.fields
-        return f.E, f.H, f.psi_E, f.psi_H, out.detector_states["ph"]["phasor"][0, 0]
+        phasor = out.detector_states["ph"]["phasor"][0]
+        return f.E, f.H, f.psi_E, f.psi_H, phasor[0] if wavelengths_nm is None else phasor
 
     return simulate, arrays, jnp.asarray(pillar_fraction(n1, 8, cells), dtype=config.dtype), config
 

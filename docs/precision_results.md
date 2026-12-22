@@ -570,3 +570,18 @@ source scripts/load_env.sh
 make build/bic_detector
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 python tests/check_bic_detector.py
 ```
+
+## #64 双介质条传播与完整探测
+
+octave A100 PCIe 40GB。未改动的 fdtdx 0.6.2，key=0，float32，
+x 偏振。以下场与复振幅分别 array_equal=True、max_abs=0、max_rel=0、
+nonzero=0，逐字节一致。
+
+- 334110，S 第 1025 步、M 第 2049 步。空基底、12°、0°、−9.5°，
+  共 8 组场 E、H、ψ_E、ψ_H 和全部 351×2 复振幅。直接使用原版
+  custom_fdtd_forward 在相同步数停止，检查了分块和尾部的累计相位。
+- 334112，S 的 12° 默认结构，完整 104900 步。原版 run_fdtd
+  和 CUDA 的 18 分量状态与 702 个复振幅全部相同。
+- 334103、334108、334109，S 的空基底和 12° 结构全程复振幅，
+  与 HOLO 原始 bench_bic_fdtdx.build 返回值逐字节相同。
+- 334111，原单柱 S/M 的 x、y 偏振 4 份状态和单波长输出回归通过。

@@ -316,7 +316,7 @@ done
 提供 `bic::make_bars` 与 `bic::build_material`，输入为角度（度）、宽度与长度
 （nm），默认 12°、140 nm、320 nm。调用方提供 CUDA 流、一份二维
 uint8 覆盖计数工作区及一份三维 uint8 材料编号数组。side=40 或 80，
-nz=27×side/4，使用现有逆介电常数表。仅验证建模，未接入完整光谱求解入口。
+nz=27×side/4，使用现有逆介电常数表。此处单独验证建模，完整求解见下节。
 
 ```bash
 source scripts/load_env.sh
@@ -335,3 +335,32 @@ max_rel=0，nonzero=0。测试还检查了负宽度与不支持的网格。
 按 xyz 再 zxy 的顺序，CUDA event 分别为 S 1.346、0.0367 毫秒，
 M 1.044、0.108 毫秒。首次启动可能包含模块加载，未单独测回传和文件输出，
 不据此比较两种布局速度或推算完整程序加速比。
+
+### 双介质条的完整时域传播和多波长探测
+
+`--bic-s`、`--bic-m` 分别使用 40×40×270、80×80×540 网格。
+仿真时长 2 ps，光源中心波长 632 nm。默认倾角 12°，可以用
+`--tilt-deg -9.5` 改变，或用 `--empty` 运行无条的基底参考。
+与单柱模式一样可以指定偏振和 `--steps`。场文件布局保持不变。
+同名 .phasor 依次保存 615 到 650 nm、间隔 0.1 nm 的 Ex、Ey 复振幅，
+共 351×2 个 complex64。以下两次仿真只需 CUDA 可执行文件。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --bic-s build/empty.bin x --empty
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --bic-s build/bars.bin x
+```
+
+对照测试使用 HOLO 的原始 bench_bic_fdtdx.build。先运行参考再做文件比较。
+若已保留 build/bic_*.bin，可在 tests/run_bic.sh 的尺寸参数后加 compare
+单独比较，无需重新执行 CUDA。
+
+```bash
+source scripts/load_env.sh
+mkdir -p tests/data
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_bic_fields.py
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_bic_fields.py full-s
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/original_bic.py 40 both
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/run_bic.sh s
+```

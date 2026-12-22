@@ -5,6 +5,8 @@
 #include "fdtd_kernels.cuh"
 #include "gaussian_plane.cuh"
 #include "pillar.cuh"
+#include "bic.cuh"
+#include "bic_detector.cuh"
 #include "supercell.cuh"
 #include "time_block.cuh"
 int main(int argc, char** argv) {
@@ -22,10 +24,15 @@ int main(int argc, char** argv) {
   int trace_i = -1, trace_j = -1, trace_k = -1;
   std::vector<const char*> positional;
   const bool xl = argc > 1 && std::strcmp(argv[1], "--pillar-xl") == 0;
-  const bool small = xl || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
+  const bool bic_s = argc > 1 && !std::strcmp(argv[1],"--bic-s");
+  const bool spectrum = bic_s || (argc > 1 && !std::strcmp(argv[1],"--bic-m"));
+  bool empty = false, tilt_set = false;
+  double tilt = 12.;
+  const bool small = xl || bic_s || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
-  const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
-  const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
+  const bool native = spectrum || small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
+  const auto grid = spectrum ? (bic_s ? bic::small : bic::medium) :
+                    small ? pillar::small : large ? pillar::large : pillar::medium;
   pillar::Rectangle rectangle;
   int native_steps = grid.steps, width = 0, depth = 0;
   bool planes = false, layout_set = false;
@@ -50,7 +57,16 @@ int main(int argc, char** argv) {
       } else if ((option == "--plane-layout" || option == "--depth-layout") && !layout_set) {
         layout_set = true;
         planes = option == "--plane-layout";
-      } else if (option == "--width-nm" && !rectangle_set && i+2 < argc) {
+      } else if (spectrum && option == "--empty" && !empty && !tilt_set) {
+        empty = true;
+      } else if (spectrum && option == "--tilt-deg" && !empty && !tilt_set && i+1 < argc) {
+        tilt_set = true;
+        const char* token = argv[++i];
+        char* end = nullptr;
+        errno = 0;
+        tilt = std::strtod(token, &end);
+        valid = !errno && token != end && !*end && std::isfinite(tilt);
+      } else if (!spectrum && option == "--width-nm" && !rectangle_set && i+2 < argc) {
         rectangle_set = true;
         for (double* side : {&rectangle.width_x_nm, &rectangle.width_y_nm}) {
           const char* token = argv[++i];
@@ -71,7 +87,7 @@ int main(int argc, char** argv) {
       } else valid = false;
     }
     if (!valid || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--width-nm X Y] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty | --tilt-deg D] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     // An L plane holds four times as many samples as an M plane.
@@ -105,7 +121,7 @@ int main(int argc, char** argv) {
     gaussian = material_first = plane_detector = true;
     src_z = grid.source_z;
     dx = grid.dx;
-    wavelength = pillar::wavelength;
+    wavelength = spectrum ? bic::wavelength : pillar::wavelength;
     bandwidth = .2;
     h_offset = .874773204f; // Yee half-cell delay in units of dt for all grids
     dt = float(.99 / std::sqrt(3.) * dx / pillar::speed);
@@ -343,7 +359,7 @@ int main(int argc, char** argv) {
   if (native) {
     monitor_z = grid.monitor_z;
     have_detector = true;
-    phase.resize(2*steps);
+    phase.resize((spectrum ? 1 : 2)*steps);
   } else if (positional.size() >= 5) {
     fdtdx_cuda::DetectorData detector;
     std::string detector_error;
@@ -405,9 +421,17 @@ int main(int argc, char** argv) {
   }
   if (native) {
     CUDA_OK(cudaMalloc(&d_material_id, n));
-    const auto coverage = rectangle.coverage<pillar::large.nx>(nx,ny);
-    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid, coverage, planes);
-    CUDA_OK(cudaGetLastError());
+    if (spectrum) {
+      unsigned char* workspace = nullptr;
+      CUDA_OK(cudaMalloc(&workspace,plane));
+      const auto bars = bic::make_bars(tilt,empty ? 0. : 140.);
+      CUDA_OK(bic::build_material(d_material_id,workspace,nx,bars,planes,nullptr));
+      CUDA_OK(cudaFree(workspace));
+    } else {
+      const auto coverage = rectangle.coverage<pillar::large.nx>(nx,ny);
+      pillar::material<<<(n+255)/256,256>>>(d_material_id, grid, coverage, planes);
+      CUDA_OK(cudaGetLastError());
+    }
   } else if (z_profile) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
     CUDA_OK(cudaMemcpy(d_material_id, material_ids.data(), material_ids.size() * sizeof(unsigned char), cudaMemcpyHostToDevice));
@@ -420,11 +444,20 @@ int main(int argc, char** argv) {
     fdtdx_cuda::generate_plane<<<(steps+255)/256,256>>>(spec,dsrc_e,dsrc_h,steps);
     CUDA_OK(cudaGetLastError());
   } else if (!src_e.empty()) { CUDA_OK(alloc(&dsrc_e,src_e.size()*nf)); CUDA_OK(alloc(&dsrc_h,src_h.size()*nf)); CUDA_OK(cudaMemcpy(dsrc_e,src_e.data(),src_e.size()*nf,cudaMemcpyHostToDevice)); CUDA_OK(cudaMemcpy(dsrc_h,src_h.data(),src_h.size()*nf,cudaMemcpyHostToDevice)); }
+  float* d_omega = nullptr;
+  const size_t phasor_size = spectrum ? bic::output_floats : 4;
   int detector_blocks = (plane + 255) / 256;
   if (have_detector) {
     CUDA_OK(alloc(&dphase,phase.size()*nf)); CUDA_OK(cudaMemcpy(dphase,phase.data(),phase.size()*nf,cudaMemcpyHostToDevice));
-    CUDA_OK(cudaMalloc((void**)&dphasor,4*nf)); CUDA_OK(cudaMemset(dphasor,0,4*nf));
-    if (dt > 0 && steps > 0) {
+    CUDA_OK(cudaMalloc(&dphasor,phasor_size*nf));
+    CUDA_OK(cudaMemset(dphasor,0,phasor_size*nf));
+    if (spectrum) {
+      const auto frequencies = bic::angular_frequencies();
+      CUDA_OK(cudaMalloc(&d_omega,sizeof(frequencies)));
+      CUDA_OK(cudaMemcpy(d_omega,frequencies.data(),sizeof(frequencies),cudaMemcpyHostToDevice));
+      bic::timestamps<<<(steps+255)/256,256>>>(dphase,dt,0,steps);
+      CUDA_OK(cudaGetLastError());
+    } else if (dt > 0 && steps > 0) {
       detector_clock<<<(steps+255)/256,256>>>(dphase, steps, dt, omega);
       CUDA_OK(cudaGetLastError());
     }
@@ -521,7 +554,8 @@ int main(int argc, char** argv) {
     return err;
   };
   auto measure_plane = [&](int step) {
-    if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
+    if (spectrum) bic::sample(dE,dphasor,dphase,d_omega,monitor_z,nx,nz,step,planes,stream);
+    else if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
     else if (nx == 160 && ny == 160) {
       if (planes) large_plane_phasor<true><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
       else large_plane_phasor<false><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
@@ -587,7 +621,8 @@ int main(int argc, char** argv) {
         if (base) {
           CUDA_OK(cudaMemcpyAsync(dsrc_e,dsrc_e+3*base,3*depth*nf,cudaMemcpyDeviceToDevice,stream));
           CUDA_OK(cudaMemcpyAsync(dsrc_h,dsrc_h+3*base,3*depth*nf,cudaMemcpyDeviceToDevice,stream));
-          CUDA_OK(cudaMemcpyAsync(dphase,dphase+2*base,2*depth*nf,cudaMemcpyDeviceToDevice,stream));
+          const int stride = spectrum ? 1 : 2;
+          CUDA_OK(cudaMemcpyAsync(dphase,dphase+stride*base,stride*depth*nf,cudaMemcpyDeviceToDevice,stream));
         }
         CUDA_OK(cudaGraphLaunch(batch_exec,stream));
       }
@@ -644,7 +679,7 @@ int main(int argc, char** argv) {
   CUDA_OK(cudaEventRecord(ev1, stream)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
   if (have_detector) {
-    float ph[4] = {0, 0, 0, 0};
+    std::vector<float> ph(phasor_size);
     if (record_detector) {
       std::vector<float> records((size_t)steps * plane * 2);
       CUDA_OK(cudaMemcpy(records.data(),drecord,records.size()*nf,cudaMemcpyDeviceToHost));
@@ -661,9 +696,15 @@ int main(int argc, char** argv) {
       auto reduce_end = std::chrono::steady_clock::now();
       std::fprintf(stderr, "detector_reduce_s %.9f\n", std::chrono::duration<float>(reduce_end-reduce_start).count());
     } else {
-      CUDA_OK(cudaMemcpy(ph,dphasor,4*nf,cudaMemcpyDeviceToHost));
+      CUDA_OK(cudaMemcpy(ph.data(),dphasor,phasor_size*nf,cudaMemcpyDeviceToHost));
     }
-    std::ofstream po(std::string(positional[1])+".phasor",std::ios::binary); po.write((char*)ph,4*nf);
+    std::ofstream po(std::string(positional[1])+".phasor",std::ios::binary);
+    po.write(reinterpret_cast<const char*>(ph.data()),phasor_size*nf);
+    po.close();
+    if (!po) {
+      std::fprintf(stderr,"failed to write detector output\n");
+      return 1;
+    }
   }
   if (trace_enabled) {
     std::vector<float> trace(static_cast<size_t>(steps) * 18);
@@ -733,5 +774,5 @@ int main(int argc, char** argv) {
   if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }

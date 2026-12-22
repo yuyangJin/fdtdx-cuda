@@ -6,6 +6,11 @@
 // HOLO quasi-BIC cell. The two bars have opposite rotations about their
 // centers. Dimensions are in nm. A zero width gives the empty reference.
 namespace bic {
+// 2 ps at the same Courant factor as the single pillar. Moving the top
+// interface down by 300 nm also moves the plane source by 30 or 60 cells.
+constexpr pillar::Grid small{40,40,270,50,104900,188,96,10e-9};
+constexpr pillar::Grid medium{80,80,540,100,209800,377,191,5e-9};
+constexpr double wavelength = 632e-9;
 struct Bars {
   double width, length, cosine, sine;
 };
