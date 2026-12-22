@@ -453,7 +453,13 @@ struct CudaStepper::Impl {
         region.z > shape.nz-size.nz || !region.components || region.components > 1023)
       return fail(error, "invalid detector bounds or component mask");
     const size_t count = cell_count(size);
-    const size_t values = count*__builtin_popcount(region.components);
+    const unsigned channels = __builtin_popcount(region.components);
+    size_t values = count*channels;
+    // Ping-pong between the sample array and the first partial sums.
+    if (region.reduce_volume && count > 1) {
+      const unsigned width = probe::row_width(count);
+      values += channels*((count+width-1)/width);
+    }
     if (values > probe_capacity) {
       if (!cuda_fail(cudaFree(probe_buffer), "release sample buffer", error)) return false;
       probe_buffer = nullptr;
@@ -462,7 +468,7 @@ struct CudaStepper::Impl {
         return false;
       probe_capacity = values;
     }
-    output.resize(values);
+    output.resize(region.reduce_volume ? channels : values);
     const unsigned grid = (count+255)/256;
     // After each swap dHo holds H from the preceding half-step, including
     // the second update of a two-step graph replay.
@@ -471,8 +477,23 @@ struct CudaStepper::Impl {
       probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
     else
       probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
-    return cuda_fail(cudaGetLastError(), "launch field sampling", error) &&
-           cuda_fail(cudaMemcpyAsync(output.data(),probe_buffer,values*sizeof(float),
+    if (!cuda_fail(cudaGetLastError(), "launch field sampling", error)) return false;
+    float* result = probe_buffer;
+    if (region.reduce_volume && count > 1) {
+      float* next = result + channels*count;
+      const unsigned means = __builtin_popcount(region.components & 0x3fu);
+      for (size_t remaining=count; remaining>1;) {
+        const unsigned width = probe::row_width(remaining);
+        const unsigned rows = (remaining+width-1)/width;
+        const unsigned threads = 32*((width+511)/512);
+        probe::reduce_rows<<<dim3(rows,channels),threads,0,stream>>>(
+            result,next,remaining,width,rows == 1 ? means : 0,1.f/float(count));
+        if (!cuda_fail(cudaGetLastError(), "reduce field samples", error)) return false;
+        std::swap(result,next);
+        remaining = rows;
+      }
+    }
+    return cuda_fail(cudaMemcpyAsync(output.data(),result,output.size()*sizeof(float),
                                      cudaMemcpyDeviceToHost,stream), "copy samples", error) &&
            cuda_fail(cudaStreamSynchronize(stream), "finish sampling", error);
   }

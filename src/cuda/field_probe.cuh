@@ -1,6 +1,7 @@
 #pragma once
 #include "fdtdx_cuda/cuda_stepper.hpp"
 #include <cuda_runtime.h>
+#include <cmath>
 
 namespace fdtdx_cuda {
 namespace probe {
@@ -85,6 +86,66 @@ __global__ void gather(const float* e, const float* h, const float* previous,
       output[count*(component++)+p] = region.reverse_flux ? -value : value;
     }
   }
+}
+
+// Reproduce the row partition used by XLA GPU tree reductions on A100.
+// Large rows are padded at the end. Prefer a power of two on equal padding.
+inline unsigned row_width(size_t n) {
+  constexpr unsigned limit = 16384;
+  if (n <= limit) return unsigned(n);
+  const unsigned start = n >= size_t(limit)*limit ? limit : unsigned(std::sqrt(double(n)));
+  unsigned small = start;
+  size_t best = start;
+  for (unsigned i=start; i>start/2; --i) {
+    const size_t pad = (i-n%i)%i;
+    if (pad < best || (pad == best && !(i & (i-1)))) {
+      best = pad;
+      small = i;
+    }
+  }
+  const size_t large = (n+best)/small;
+  if (large > limit) return small;
+  // Keep adjacent pairs together unless the wider row substantially
+  // decreases the number of partial sums.
+  if (!(n%2) && !(small%2))
+    return large%2 && large <= 2*small ? small : unsigned(large);
+  return n%2 && !(large%2) ? small : unsigned(large);
+}
+
+__device__ inline float warp_sum(float v) {
+  #pragma unroll
+  for (int offset=16; offset; offset/=2)
+    v += __shfl_down_sync(0xffffffff,v,offset);
+  return v;
+}
+
+__global__ void reduce_rows(const float* in, float* out, size_t n, unsigned width,
+                            unsigned means, float scale) {
+  const size_t first = size_t(blockIdx.x)*width;
+  const unsigned length = n-first < width ? unsigned(n-first) : width;
+  const float* row = in + blockIdx.y*n + first;
+  const unsigned t = threadIdx.x;
+  float v = 0;
+  if (width < 32 && (width & (width-1))) {
+    // Short non-power-of-two rows use a sequential loop.
+    if (t) return;
+    for (unsigned i=0; i<length; ++i) v += row[i];
+  } else {
+    const unsigned lanes = width >= 64 && !(width%2) ? 2 : 1;
+    for (unsigned i=t*lanes; i<length; i+=blockDim.x*lanes) {
+      v += row[i];
+      if (lanes == 2 && i+1 < length) v += row[i+1];
+    }
+    v = warp_sum(v);
+    if (blockDim.x > 32) {
+      __shared__ float sums[32];
+      if (!(t%32)) sums[t/32] = v;
+      __syncthreads();
+      if (t >= 32) return;
+      v = warp_sum(t < blockDim.x/32 ? sums[t] : 0.f);
+    }
+  }
+  if (!t) out[size_t(blockIdx.y)*gridDim.x + blockIdx.x] = blockIdx.y < means ? v*scale : v;
 }
 } // namespace probe
 } // namespace fdtdx_cuda

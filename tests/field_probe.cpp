@@ -36,9 +36,14 @@ int main(int argc, char** argv) {
   mixed.exact_interpolation = false;
   auto raw = full;
   raw.exact_interpolation = false;
+  auto reduced = full;
+  reduced.components = 1023;
+  reduced.reduce_volume = true;
+  auto surface_sum = reverse;
+  surface_sum.reduce_volume = true;
   for (int end : {2,3,5}) {
     if (!solver.run(solver.current_step(),end-solver.current_step(),&error)) return failed();
-    for (auto region : {top,full,point,raw,metrics,reverse,mixed,eager}) {
+    for (auto region : {top,full,point,raw,metrics,reverse,mixed,eager,reduced,surface_sum}) {
       if (!solver.sample_fields(region,values,&error)) return failed();
       out.write(reinterpret_cast<const char*>(values.data()),values.size()*sizeof(float));
     }
@@ -55,6 +60,11 @@ int main(int argc, char** argv) {
   for (int i=0; i<100; ++i) if (!solver.sample_fields(surface,values,&error)) return failed();
   std::cout << argv[3] << " surface_metrics_us="
             << std::chrono::duration<double,std::micro>(Clock::now()-start).count()/100 << '\n';
+  surface.reduce_volume = true;
+  const auto begin = Clock::now();
+  for (int i=0; i<100; ++i) if (!solver.sample_fields(surface,values,&error)) return failed();
+  std::cout << argv[3] << " reduced_surface_us="
+            << std::chrono::duration<double,std::micro>(Clock::now()-begin).count()/100 << '\n';
   out.close();
   return !out;
 }

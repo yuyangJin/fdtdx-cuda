@@ -21,13 +21,15 @@ struct StepperOptions {
   int threads_per_block = 128;
 };
 
-// Non-reduced field detector. Coordinates and extents are in grid cells.
+// Field detector. Coordinates and extents are in grid cells.
 struct FieldProbe {
   int x = 0, y = 0, z = 0;
   GridShape extent{};
   unsigned components = 0x3f;  // bits 0..5 select Ex, Ey, Ez, Hx, Hy, Hz
   bool exact_interpolation = true;
   bool reverse_flux = false;  // "-" direction in the flux detector
+  // Return one float per component: field means, energy and flux sums.
+  bool reduce_volume = false;
   static constexpr unsigned energy = 1u<<6;
   static constexpr unsigned flux_x = 1u<<7;
   static constexpr unsigned flux_y = 1u<<8;
