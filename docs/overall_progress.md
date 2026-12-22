@@ -145,9 +145,12 @@ plane-major async 在完整 M 长序列上约比 component-major async 快 1.16 
 | psi_E | True | 0 | 0 | 0 |
 | psi_H | True | 0 | 0 | 0 |
 
-A100 测量中，多 GPU CLI wall time 约 12.36 秒，单 GPU CUDA CLI wall time 约
-8.30 秒。当前实现约为 0.67 倍，通信和每步同步开销超过了双 GPU 的计算收益，
-因此该 CLI 目前作为可运行的精度正确原型，不能计入正式加速比。
+A100 测量中，多 GPU CLI 完整计算循环约 5.52 秒，其中 E 阶段 2.79 秒，H 阶段
+2.72 秒。单 GPU CUDA kernel 约 4.36 秒。多 GPU CLI 包含输入重排、两张 GPU
+初始化和输出写回的 wall time 约 12.17 秒，单 GPU CUDA CLI wall time 约 8.30
+秒。当前实现的 kernel 循环约为 0.79 倍，完整 wall time 约为 0.68 倍。通信和
+每步同步，以及多 GPU 初始化开销超过了双 GPU 的计算收益，因此该 CLI 目前作为
+可运行的精度正确原型，不能计入正式加速比。
 
 另外直接使用未修改 fdtdx reference 重新生成了 1,024 步结果，再比较多 GPU CLI
 输出。E、H、psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、
