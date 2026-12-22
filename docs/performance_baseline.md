@@ -1427,3 +1427,9 @@ CUDA event 测量如下。
 该收益只针对场更新 kernel，约 0.67%。它没有改变 50–100× 的总体判断，
 但减少了 z 邻居的 shared-memory staging 和同步开销，作为正式 bitwise 优化
 纳入当前分支。
+
+同一输入再启用 source 和 `--record-detector` 做了一次端到端对照。默认 warp
+路径 kernel 为 4.3572 s，shared-memory 回退为 4.4079 s。两次 wall time 分别为
+7.1597 s 和 7.1088 s，主机文件与 detector 归约噪声大于这次差异，因此只把
+约 1.16% 的 kernel 提升计入正式结果，不把这一次 wall time 差异写成端到端
+加速。
