@@ -611,3 +611,31 @@ Make 结果逐字节一致。
 max_rel=0，nonzero=0。M 的完整参考只有探测值，18 个场分量目前核对到
 2049 步。作业 334116 还在同一张卡上重跑 S 原版和 CUDA，核对两份复振幅
 以及 CSV 文本。
+
+## #66 多波长分段参考
+
+为接近 600 秒时限的原版仿真提供分段校验方式。测试脚本调用原始
+fdtdx 0.6.2 的 custom_fdtd_forward，使用绝对步号，将 E、H、ψ_E、ψ_H
+和 351×2 个 complex64 累加器保存在同一个 NPZ 中。后续段恢复全部数组，
+只在起始步为 0 时重置容器。仅用于参考生成，CUDA 可执行程序始终从零场运行。
+
+作业 334117，octave A100 PCIe 40GB。默认 12° 双条，x 偏振，S
+40×40×270，float32。原版两段各 52450 步，分别 JIT 2.336、2.333 秒，
+执行 17.401、18.352 秒。最终探测结果与作业 334103 的单次原版输出
+逐字节一致。作业 334118、334120 对照 CUDA 连续运行到两个端点的结果，
+场和探测器均为 array_equal=True、max_abs=0、max_rel=0、nonzero=0。
+此处未测量分段保存与恢复开销，不能用两段执行时间代替端到端时间。
+M 的全程复振幅来自单次原版作业，尚未使用分段方式验证 M 全程场。
+
+```bash
+source scripts/load_env.sh
+make -j2
+for pair in "0 52450" "52450 104900"; do
+  read -r begin end <<<"$pair"
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 python tests/bic_interval.py 40 bars "$begin" "$end"
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_interval.py 40 bars "$end"
+done
+```
+
+如需直接比较一次运行和分段运行，先运行 tests/original_bic.py 40 bars。
+已有完整 .bin 时末段自动比对。缺少完整 .bin 时末段将写出分段生成的光谱。
