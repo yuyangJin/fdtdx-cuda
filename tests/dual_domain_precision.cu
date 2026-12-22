@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <random>
 #include <vector>
 
@@ -28,6 +29,7 @@ void check(cudaError_t e, const char* what) {
 struct Part {
   int device = -1, owned = 0, offset = 0, local_nz = 0;
   float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
+  float *e_pack = nullptr, *h_pack = nullptr;
   float *a = nullptr, *b = nullptr;
   unsigned char* material = nullptr;
 };
@@ -92,6 +94,8 @@ void allocate_part(Part& part, int device, int offset, int owned,
   check(cudaMalloc(&part.h, field_bytes), "alloc local H");
   check(cudaMalloc(&part.pe, psi_bytes), "alloc local psi E");
   check(cudaMalloc(&part.ph, psi_bytes), "alloc local psi H");
+  check(cudaMalloc(&part.e_pack, 3 * plane * sizeof(float)), "alloc E halo pack");
+  check(cudaMalloc(&part.h_pack, 3 * plane * sizeof(float)), "alloc H halo pack");
   check(cudaMalloc(&part.a, a.size() * sizeof(float)), "alloc local a");
   check(cudaMalloc(&part.b, b.size() * sizeof(float)), "alloc local b");
   check(cudaMalloc(&part.material, material.size()), "alloc local material");
@@ -109,20 +113,19 @@ void allocate_part(Part& part, int device, int offset, int owned,
 }
 
 void exchange_plane(const Part& from, const Part& to, float* from_field, float* to_field,
-                    int from_k, int to_k) {
-  for (int component = 0; component < 3; ++component) {
-    const size_t from_component = static_cast<size_t>(component) * plane * from.local_nz;
-    const size_t to_component = static_cast<size_t>(component) * plane * to.local_nz;
-    // A z plane is strided by local_nz in component-major layout. Copy each
-    // x/y line separately so the halo contains exactly one global z plane.
-    for (int p = 0; p < plane; ++p) {
-      const size_t from_offset = from_component + static_cast<size_t>(p) * from.local_nz + from_k;
-      const size_t to_offset = to_component + static_cast<size_t>(p) * to.local_nz + to_k;
-      check(cudaMemcpyPeer(to_field + to_offset, to.device,
-                           from_field + from_offset, from.device,
-                           sizeof(float)), "exchange field halo");
-    }
-  }
+                    float* from_pack, float* to_pack, int from_k, int to_k) {
+  check(cudaSetDevice(from.device), "set source halo device");
+  const int blocks = (3 * plane + 127) / 128;
+  domain_decomp::pack_z_plane<<<blocks, 128>>>(from_field, from_pack, plane, from.local_nz, from_k);
+  check(cudaGetLastError(), "pack field halo");
+  check(cudaDeviceSynchronize(), "sync pack field halo");
+  check(cudaMemcpyPeer(to_pack, to.device, from_pack, from.device,
+                       static_cast<size_t>(3 * plane) * sizeof(float)),
+        "copy packed field halo");
+  check(cudaSetDevice(to.device), "set destination halo device");
+  domain_decomp::unpack_z_plane<<<blocks, 128>>>(to_pack, to_field, plane, to.local_nz, to_k);
+  check(cudaGetLastError(), "unpack field halo");
+  check(cudaDeviceSynchronize(), "sync unpack field halo");
 }
 
 void launch_domain(Part& p, bool electric) {
@@ -198,22 +201,27 @@ int main() {
   cudaDeviceEnablePeerAccess(0,0);
 
   const int full_blocks = (cells + 127) / 128;
+  double halo_ms = 0.0;
   for (int step = 0; step < steps; ++step) {
     check(cudaSetDevice(0), "reference device E");
     update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
         rh,nullptr,rb,ra,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,nullptr,-1,plane,step,nx,ny,nz,c,eta0,true);
     check(cudaSetDevice(1), "domain E device 1"); launch_domain(parts[1], true);
     check(cudaSetDevice(0), "domain E device 0"); launch_domain(parts[0], true);
-    exchange_plane(parts[0],parts[1],parts[0].e,parts[1].e,8,0);
-    exchange_plane(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+    auto halo_start = std::chrono::steady_clock::now();
+    exchange_plane(parts[0],parts[1],parts[0].e,parts[1].e,parts[0].e_pack,parts[1].e_pack,8,0);
+    exchange_plane(parts[1],parts[0],parts[1].e,parts[0].e,parts[1].e_pack,parts[0].e_pack,1,parts[0].local_nz-1);
+    halo_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - halo_start).count();
     check(cudaSetDevice(0), "reference sync E"); check(cudaDeviceSynchronize(), "reference E sync");
     check(cudaSetDevice(0), "reference device H");
     update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
         re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,eta0);
     check(cudaSetDevice(1), "domain H device 1"); launch_domain(parts[1], false);
     check(cudaSetDevice(0), "domain H device 0"); launch_domain(parts[0], false);
-    exchange_plane(parts[0],parts[1],parts[0].h,parts[1].h,8,0);
-    exchange_plane(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+    halo_start = std::chrono::steady_clock::now();
+    exchange_plane(parts[0],parts[1],parts[0].h,parts[1].h,parts[0].h_pack,parts[1].h_pack,8,0);
+    exchange_plane(parts[1],parts[0],parts[1].h,parts[0].h,parts[1].h_pack,parts[0].h_pack,1,parts[0].local_nz-1);
+    halo_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - halo_start).count();
     check(cudaSetDevice(0), "reference sync H"); check(cudaDeviceSynchronize(), "reference H sync");
   }
 
@@ -247,5 +255,6 @@ int main() {
   const bool h_equal = std::memcmp(ref_h.data(),got_h.data(),ref_h.size()*sizeof(float))==0;
   std::printf("dual_domain_state_bitwise=%s E=%s H=%s\n", e_equal&&h_equal?"passed":"failed",
               e_equal?"passed":"failed", h_equal?"passed":"failed");
+  std::printf("halo_exchange_host_ms=%.3f steps=%d\n", halo_ms, steps);
   return e_equal && h_equal ? 0 : 1;
 }

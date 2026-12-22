@@ -7,6 +7,30 @@
 // the caller exchanges the E/H ghost planes between half steps.
 namespace domain_decomp {
 
+// Component-major fields store one z line per (component, x, y), so a whole
+// z plane is strided. Pack it into a contiguous buffer before peer transfer.
+__global__ void pack_z_plane(const float* __restrict__ field,
+                             float* __restrict__ packed, int plane, int nz_local,
+                             int k) {
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  const int count = 3 * plane;
+  if (q >= count) return;
+  const int component = q / plane;
+  const int p = q - component * plane;
+  packed[q] = field[(component * plane + p) * nz_local + k];
+}
+
+__global__ void unpack_z_plane(const float* __restrict__ packed,
+                               float* __restrict__ field, int plane, int nz_local,
+                               int k) {
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  const int count = 3 * plane;
+  if (q >= count) return;
+  const int component = q / plane;
+  const int p = q - component * plane;
+  field[(component * plane + p) * nz_local + k] = packed[q];
+}
+
 template<bool Electric>
 __global__ void update_sparse_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
