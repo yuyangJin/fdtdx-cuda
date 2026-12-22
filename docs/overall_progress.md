@@ -58,6 +58,13 @@ full-domain CUDA reference 逐位一致，第 67 步开始出现约 `1e-32` 的 
 布局下的浮点执行顺序还没有证明与 reference 完全相同。source/detector 接入
 必须先解决这一问题，再进行生产集成。
 
+在后续的 `feat#140-component-major-source-domain` 实验中，尝试让每个局部域的
+线程保留全局 `q` 编号和全局 warp lane，并把全局 z 坐标映射到带 ghost plane
+的 component-major 局部数组。该方案在真实 M source 输入上 128 步即出现首个
+E/H 差异，约为 `1e-18` 量级，因此没有提交为正式实现。它说明仅保持线程编号
+还不足以保证与完整域 kernel 的逐位浮点执行顺序一致。实验代码已撤回，当前稳定
+代码仍然只把无 source 的 z 域分解作为验证通过的原型。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
