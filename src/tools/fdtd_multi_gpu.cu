@@ -3,6 +3,7 @@
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -231,22 +232,29 @@ int main(int argc, char** argv) {
   allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
+  double e_stage_ms = 0.0, h_stage_ms = 0.0;
+  const auto loop_start = std::chrono::steady_clock::now();
   for(int step=0;step<steps;++step){
+    const auto e_start = std::chrono::steady_clock::now();
     launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
     exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
     exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
     synchronize(parts[0],parts[1]);
+    e_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - e_start).count();
+    const auto h_start = std::chrono::steady_clock::now();
     launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
     exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
     exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
     synchronize(parts[0],parts[1]);
+    h_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - h_start).count();
   }
+  const double loop_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - loop_start).count();
   fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
   gather(parts[0],parts[0].e,nz,output.E); gather(parts[1],parts[1].e,nz,output.E);
   gather(parts[0],parts[0].h,nz,output.H); gather(parts[1],parts[1].h,nz,output.H);
   auto gather_psi=[&](const Part& p,const float* field,std::vector<float>& out){check(cudaSetDevice(p.device),"set psi gather device");std::vector<float> local(6*p.plane*p.local_nz);check(cudaMemcpy(local.data(),field,local.size()*sizeof(float),cudaMemcpyDeviceToHost),"read psi");for(int lk=1;lk<=p.owned;++lk){int gk=p.offset+lk-1;for(int pp=0;pp<p.plane;++pp)for(int comp=0;comp<6;++comp)out[(comp*p.plane+pp)*nz+gk]=local[6*(lk*p.plane+pp)+comp];}};
   gather_psi(parts[0],parts[0].pe,output.psi_E); gather_psi(parts[1],parts[1].pe,output.psi_E); gather_psi(parts[0],parts[0].ph,output.psi_H); gather_psi(parts[1],parts[1].ph,output.psi_H);
   if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s\n",steps,nx,ny,nz,has_source?"true":"false");
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s loop_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",loop_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
