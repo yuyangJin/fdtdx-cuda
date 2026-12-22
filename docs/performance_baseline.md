@@ -1400,3 +1400,30 @@ CPU/GPU scan 后端的浮点执行路径。完整 16,784 步 JAX scan 仍不能�
 在同一 octave A100 上对 `--fmad=false` 和临时 `--fmad=true` binary 做了 128 步
 对照。两者相对 GPU scan 都有非零差异，`fmad=true` 也没有恢复 bitwise 结果，
 因此没有纳入正式代码。正式精度构建继续使用 `nvcc -O3 --fmad=false -arch=sm_80`。
+
+## #109 · z 邻居的 warp shuffle 复用
+
+当前 component-major、z-contiguous 布局中，一个 warp 内相邻线程通常正好对应
+相邻 z 单元。#109 用 `__shfl_up_sync` 和 `__shfl_down_sync` 读取同一 warp 内的
+前后 z 值，跨 warp 或 z 边界时继续使用原来的全局读取。E/H 的 curl、CPML
+递推、材料更新和写回顺序没有改变，正式编译仍为 `--fmad=false`。为便于
+回退，`--no-warp-z-neighbors` 保留旧的 shared-memory 路径，默认路径启用
+warp 版本。
+
+短序列验证覆盖随机、双侧 CPML、subnormal 和 source。所有 E/H/psi_E/psi_H
+数组均 `array_equal=True`，最大绝对误差为 0。完整 M 输入使用原始保存的
+CPML profile 和未修改 fdtdx GPU reference 运行 1024 步，四个状态数组均逐字节
+一致。对象 API 的 E/H 更新也切换到同一 warp 路径，detector、CUDA Graph 和
+纯 CUDA runtime 回归通过。
+
+同一 octave A100、同一 `80×80×600` 输入、16,784 步、无 detector 的三次
+CUDA event 测量如下。
+
+| 路径 | 三次 kernel 时间 | 平均 | 相对旧路径 |
+|---|---:|---:|---:|
+| shared-memory z 邻居（`--no-warp-z-neighbors`） | 4.382729 / 4.337277 / 4.338422 s | 4.352800 s | 1.000× |
+| warp shuffle z 邻居（默认） | 4.323663 / 4.323527 / 4.323566 s | 4.323600 s | **1.0068×** |
+
+该收益只针对场更新 kernel，约 0.67%。它没有改变 50–100× 的总体判断，
+但减少了 z 邻居的 shared-memory staging 和同步开销，作为正式 bitwise 优化
+纳入当前分支。

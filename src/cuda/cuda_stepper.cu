@@ -374,15 +374,15 @@ struct CudaStepper::Impl {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_e : nullptr;
     if (sparse_psi) {
-      update_e_kernel<true, true, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_e_kernel<true, true, false, ProfileStorage::PerInstance, true><<<blocks, threads, 0, stream>>>(
           h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else if (use_z_profile) {
-      update_e_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_e_kernel<true, false, false, ProfileStorage::PerInstance, true><<<blocks, threads, 0, stream>>>(
           h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else {
-      update_e_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_e_kernel<false, false, false, ProfileStorage::Constant, true><<<blocks, threads, 0, stream>>>(
           h_in, pe_in, db, da, dik, e_in, die, nullptr, dse, e_out, pe_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     }
@@ -394,15 +394,15 @@ struct CudaStepper::Impl {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_h : nullptr;
     if (sparse_psi) {
-      update_h_kernel<true, true, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_h_kernel<true, true, false, ProfileStorage::PerInstance, true><<<blocks, threads, 0, stream>>>(
           e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else if (use_z_profile) {
-      update_h_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_h_kernel<true, false, false, ProfileStorage::PerInstance, true><<<blocks, threads, 0, stream>>>(
           e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     } else {
-      update_h_kernel<false><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+      update_h_kernel<false, false, false, ProfileStorage::Constant, true><<<blocks, threads, 0, stream>>>(
           e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
     }

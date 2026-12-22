@@ -94,7 +94,8 @@ __device__ __forceinline__ float read_cached_inv_eps(const float* inv_eps,
   return read_inv_eps_profile<UseZProfile, Storage>(inv_eps, material_id, component, q, n);
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false,
+          ProfileStorage Storage = ProfileStorage::Constant, bool WarpZNeighbors = false>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
                                 const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
@@ -105,21 +106,36 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   // Neighbor reads use the opposite field. Each thread owns its local field and psi.
   const float* E = InPlace ? E_out : E_in;
   const float* psi = InPlace ? psi_out : psi_in;
-  extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
   int lane = threadIdx.x, stride = blockDim.x;
-  if (q < n) { tile[lane] = H[q]; tile[stride + lane] = H[n + q]; tile[2*stride + lane] = H[2*n + q]; }
-  __syncthreads();
+  float h0 = 0.0f, h1 = 0.0f, h2 = 0.0f;
+  if (q < n) { h0 = H[q]; h1 = H[n + q]; h2 = H[2*n + q]; }
+  extern __shared__ float tile[];
+  if constexpr (!WarpZNeighbors) {
+    if (q < n) { tile[lane] = h0; tile[stride + lane] = h1; tile[2*stride + lane] = h2; }
+    __syncthreads();
+  }
   if (q >= n) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int im = prev_periodic(i, nx), jm = prev_periodic(j, ny);
   int qm_i = idx3(im, j, k, nx, ny, nz), qm_j = idx3(i, jm, k, nx, ny, nz);
   int qm_k = k == 0 ? -1 : q - 1;
   int N = n;
-  float h0 = tile[lane], h1 = tile[stride + lane], h2 = tile[2*stride + lane];
-  float prev0 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[lane-1] : H[qm_k]);
-  float prev1 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[stride + lane-1] : H[N + qm_k]);
+  float prev0, prev1;
+  if constexpr (WarpZNeighbors) {
+    const unsigned mask = __activemask();
+    // Every active lane must execute the shuffle with the same mask.  The
+    // result is selected only for z-neighbors that stay inside this warp.
+    const float shuffled0 = __shfl_up_sync(mask, h0, 1);
+    const float shuffled1 = __shfl_up_sync(mask, h1, 1);
+    const bool local = qm_k >= 0 && (lane & 31) != 0;
+    prev0 = qm_k < 0 ? 0.0f : (local ? shuffled0 : H[qm_k]);
+    prev1 = qm_k < 0 ? 0.0f : (local ? shuffled1 : H[N + qm_k]);
+  } else {
+    prev0 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[lane-1] : H[qm_k]);
+    prev1 = qm_k < 0 ? 0.0f : (lane > 0 ? tile[stride + lane-1] : H[N + qm_k]);
+  }
   float dyHz = h2 - H[2*N + qm_j];
   float dzHy = h1 - prev1;
   float dzHx = h0 - prev0;
@@ -177,7 +193,8 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, ProfileStorage Storage = ProfileStorage::Constant>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false,
+          ProfileStorage Storage = ProfileStorage::Constant, bool WarpZNeighbors = false>
 __global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H_in,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
@@ -187,12 +204,16 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   // Neighbor reads use the opposite field. Each thread owns its local field and psi.
   const float* H = InPlace ? H_out : H_in;
   const float* psi = InPlace ? psi_out : psi_in;
-  extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
   int lane = threadIdx.x, stride = blockDim.x;
-  if (q < n) { tile[lane] = E[q]; tile[stride + lane] = E[n + q]; tile[2*stride + lane] = E[2*n + q]; }
-  __syncthreads();
+  float e0 = 0.0f, e1 = 0.0f, e2 = 0.0f;
+  if (q < n) { e0 = E[q]; e1 = E[n + q]; e2 = E[2*n + q]; }
+  extern __shared__ float tile[];
+  if constexpr (!WarpZNeighbors) {
+    if (q < n) { tile[lane] = e0; tile[stride + lane] = e1; tile[2*stride + lane] = e2; }
+    __syncthreads();
+  }
   if (q >= n) return;
   int k = q % nz, t = q / nz, j = t % ny, i = t / ny;
   int ip = next_periodic(i, nx), jp = next_periodic(j, ny);
@@ -200,9 +221,20 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   int qp_k = k + 1 == nz ? -1 : q + 1;
   int N = n;
   int Ex = q, Ey = N + q, Ez = 2 * N + q;
-  float e0 = tile[lane], e1 = tile[stride + lane], e2 = tile[2*stride + lane];
-  float next0 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[lane+1] : E[qp_k]);
-  float next1 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[stride + lane+1] : E[N + qp_k]);
+  float next0, next1;
+  if constexpr (WarpZNeighbors) {
+    const unsigned mask = __activemask();
+    // See the E update above.  Keep the shuffle converged and select its
+    // value only where q+1 is the next lane in the same warp.
+    const float shuffled0 = __shfl_down_sync(mask, e0, 1);
+    const float shuffled1 = __shfl_down_sync(mask, e1, 1);
+    const bool local = qp_k >= 0 && (lane & 31) != 31 && lane + 1 < stride && q + 1 < n;
+    next0 = qp_k < 0 ? 0.0f : (local ? shuffled0 : E[qp_k]);
+    next1 = qp_k < 0 ? 0.0f : (local ? shuffled1 : E[N + qp_k]);
+  } else {
+    next0 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[lane+1] : E[qp_k]);
+    next1 = qp_k < 0 ? 0.0f : (lane + 1 < stride ? tile[stride + lane+1] : E[N + qp_k]);
+  }
   float dyEz = E[Ez + (qp_j-q)] - e2;
   float dzEy = next1 - e1;
   float dzEx = next0 - e0;
