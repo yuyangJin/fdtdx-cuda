@@ -110,6 +110,11 @@ CUDA event 保证生产和消费顺序。异步 compact 版本的 A100 测量如
 这个异步版本仍然是 source 域验证和性能原型，尚未替换当前生产 CLI。它证明
 了 source、compact block、pack/unpack 和 stream/event 依赖可以同时保持逐位一致。
 
+`ptxas -v` 在 A100 `sm_80` 上显示 global-q E/H kernel 均使用 32 个寄存器，
+stack frame 为 0，spill stores 和 spill loads 均为 0。pack kernel 使用 8 个
+寄存器，unpack kernel 使用 10 个寄存器。当前性能瓶颈更接近通信和同步，而不是
+寄存器溢出。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
