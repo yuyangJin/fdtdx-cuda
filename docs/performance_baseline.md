@@ -1534,3 +1534,13 @@ detector kernel。支持普通 phasor、`--fast-detector`、`--record-detector` 
 generic 64/40 路径为 4.855463 s。detector 模式当前约为 0.91×，主要原因是
 关闭 Graph 后需要逐时间步提交 detector 记录 kernel。这个改动扩大了适用范围，
 暂不计入性能提升。
+
+## #119 · 修复 source temporal batch 的 slab halo 索引
+
+source Graph 中有两个不同的时间索引。source 数组需要批次内的局部索引，
+z-slab halo 需要整个模拟过程的全局索引。此前两者共用了局部索引，短测例可能
+通过，长批次会在跨批次后使用错误的 slab 范围。
+
+现在将 `source_step` 与 `region_step` 分开。M case、完整 16,784 步 source
+运行与普通 CUDA 路径的四份状态数组逐字节一致。16,784 步 source+detector
+运行的状态和 phasor 也逐字节一致。
