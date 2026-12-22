@@ -3,6 +3,7 @@
 #include "fdtd_kernels.cuh"
 #include "gaussian_plane.cuh"
 #include "pillar.cuh"
+#include "supercell.cuh"
 int main(int argc, char** argv) {
   bool gaussian = false;
   int src_z = -1;
@@ -17,12 +18,13 @@ int main(int argc, char** argv) {
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
   std::vector<const char*> positional;
-  const bool small = argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0;
+  const bool xl = argc > 1 && std::strcmp(argv[1], "--pillar-xl") == 0;
+  const bool small = xl || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool native = small || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
   const auto grid = small ? pillar::small : pillar::medium;
   if (native) {
     if (argc != 4 || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m output.bin x|y\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-xl output.bin x|y\n", argv[0]);
       return 1;
     }
     positional = {argv[1], argv[2]};
@@ -328,7 +330,7 @@ int main(int argc, char** argv) {
   }
   if (gaussian) {
     auto spec = fdtdx_cuda::gaussian_plane(dx, wavelength, bandwidth, .99/std::sqrt(3.),
-                                           plane, h_offset, (native ? argv[3] : positional[3])[0] == 'y');
+                                           xl ? supercell::samples : plane, h_offset, (native ? argv[3] : positional[3])[0] == 'y');
     CUDA_OK(alloc(&dsrc_e, 3ull*steps*nf));
     CUDA_OK(alloc(&dsrc_h, 3ull*steps*nf));
     fdtdx_cuda::generate_plane<<<(steps+255)/256,256>>>(spec,dsrc_e,dsrc_h,steps);
@@ -405,6 +407,8 @@ int main(int argc, char** argv) {
     else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     return cudaGetLastError();
   };
+  float* expanded = nullptr;
+  if (xl) CUDA_OK(alloc(&expanded, supercell::values*nf));
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0, stream));
   cudaGraphExec_t graph_pair_exec = nullptr, graph_tail_exec = nullptr;
   auto capture_graph = [&](int graph_steps, cudaGraphExec_t* executable) -> cudaError_t {
@@ -453,7 +457,9 @@ int main(int argc, char** argv) {
       return 1;
     }
     if (have_detector) {
-      if (plane_detector) {
+      if (xl) {
+        supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,it);
+      } else if (plane_detector) {
         // The 40 x 40 reduction uses four warps per polarization.
         plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       } else if (fast_detector) {
@@ -469,6 +475,10 @@ int main(int argc, char** argv) {
       } else phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       CUDA_OK(cudaGetLastError());
     }
+  }
+  if (xl) {
+    supercell::expand<<<(supercell::values+255)/256,256,0,stream>>>(expanded,dE,dH,dpE,dpH);
+    CUDA_OK(cudaGetLastError());
   }
   CUDA_OK(cudaEventRecord(ev1, stream)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
@@ -512,7 +522,10 @@ int main(int argc, char** argv) {
   output_state.E = std::move(E); output_state.H = std::move(H);
   output_state.psi_E = std::move(pE); output_state.psi_H = std::move(pH);
   std::string output_error;
-  if (!fdtdx_cuda::write_state_file(positional[1], h, output_state, &output_error)) {
+  bool written = xl ? supercell::write(positional[1], expanded, &output_error)
+                    : fdtdx_cuda::write_state_file(positional[1], h, output_state, &output_error);
+  if (xl) CUDA_OK(cudaFree(expanded));
+  if (!written) {
     std::fprintf(stderr, "%s\n", output_error.c_str());
     return 1;
   }

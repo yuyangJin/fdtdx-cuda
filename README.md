@@ -174,3 +174,22 @@ for size in s m; do
 done
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/run_native_pillar.sh --both
 ```
+
+### XL 同相周期阵列
+
+`--pillar-xl output.bin x` 或 `--pillar-xl output.bin y` 运行 HOLO 指定的 8×8
+重复阵列。程序写出完整 320×320×300 场和同名 .phasor 文件。
+只适用于正入射、横向周期边界、64 个完全相同的柱和零初场。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G bash -lc 'source scripts/load_env.sh && build/fdtd_step_kernel --pillar-xl /tmp/xl.bin x'
+# 生成原版 XL 双偏振参考并核对全部字节
+for pol in x y; do
+  FDTD_SIZE=xl FDTD_POL=$pol srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=48G bash -lc 'source scripts/load_env.sh && python -u tests/original_m.py'
+done
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/run_native_pillar.sh --xl
+# 同一 GPU 上比较包含启动与输出的 x 偏振耗时
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=48G tests/benchmark_xl.sh
+```

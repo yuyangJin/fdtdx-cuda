@@ -1,4 +1,4 @@
-"""Export all S or M fields and monitor values using the upstream run_fdtd API."""
+"""Export all S, M or XL fields and monitor values using the upstream run_fdtd API."""
 import math
 import os
 from pathlib import Path
@@ -109,8 +109,9 @@ if __name__ == "__main__":
     pol = os.environ.get("FDTD_POL", "x")
     assert pol in ("x", "y")
     size = os.environ.get("FDTD_SIZE", "m")
-    dx, shape, steps = {"m": (5, (80,80,600), 16784), "s": (10, (40,40,300), 8392)}[size]
-    simulate, arrays, mask, config = build(dx, 1, pol)
+    dx, shape, steps = {"m": (5, (80,80,600), 16784), "s": (10, (40,40,300), 8392),
+                        "xl": (10, (320,320,300), 8392)}[size]
+    simulate, arrays, mask, config = build(dx, 8 if size == "xl" else 1, pol)
     print("shape", shape, "steps", config.time_steps_total, "dt", config.time_step_duration)
     assert config.time_steps_total == steps
     jax.block_until_ready((arrays, mask))
@@ -121,7 +122,7 @@ if __name__ == "__main__":
     result = jax.block_until_ready(fn(arrays, mask))
     print("run_s", time.perf_counter() - start, "phasor", result[-1])
     suffix = "_y" if pol == "y" else ""
-    dest = root / f"tests/data/upstream_{size}{suffix}.bin"
+    dest = Path(os.environ.get("FDTD_REF_DIR", root / "tests/data")) / f"upstream_{size}{suffix}.bin"
     dest.parent.mkdir(exist_ok=True)
     with dest.open("wb") as stream:
         stream.write(struct.pack("3i", *shape))

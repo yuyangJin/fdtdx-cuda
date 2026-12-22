@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XL 周期阵列实测</title>
+<style>body{margin:3% auto;max-width:960px;padding:0 20px;color:#153448;font:17px/1.7 system-ui}h1,h2{line-height:1.35}table{width:100%;border-collapse:collapse}th,td{padding:12px;border-bottom:1px solid #c2d8df;text-align:left}th{background:#e7f3f6}strong{color:#006958}svg{width:100%;font:16px system-ui}code{font-size:.9em}small{color:#456}</style>
+<h1>XL 阵列的 64 根柱子可以共享一次电磁场计算</h1>
+<table><tr><th>同一张 A100，x 偏振</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th></tr>
+<tr><td>每步实际更新的网格点</td><td>30,720,000</td><td>480,000</td></tr>
+<tr><td>启动至完整结果写出</td><td>222.527 秒</td><td>2.329 秒（95.55 倍）</td></tr>
+<tr><td>输出精度</td><td>原版 0.6.2</td><td>两种偏振均逐字节一致</td></tr></table>
+<p>这项加速只适用于完全重复的阵列。S 和 M 只有一个周期，不能再用同样的方法缩小计算范围。</p>
+<svg viewBox="0 0 920 410" role="img" aria-label="左图俯视八乘八矩形柱阵列，右图展示同相入射、周期边界和下方探测器">
+<defs><pattern id="cell" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M0 40V0H40" fill="none" stroke="#9bbcca"/><rect x="10" y="14" width="20" height="12" fill="#12688a"/></pattern>
+<marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="#c46217"/></marker></defs>
+<text x="40" y="28">俯视 · 每格 400 nm × 400 nm</text>
+<rect x="40" y="40" width="320" height="320" fill="#eaf4f7"/><rect x="40" y="40" width="320" height="320" fill="url(#cell)"/>
+<rect x="160" y="160" width="40" height="40" fill="none" stroke="#d75d00" stroke-width="3"/>
+<text x="40" y="390">橙框内的 40 × 40 列网格代表一个周期</text>
+<text x="440" y="28">侧视 · 光垂直照向阵列</text>
+<g stroke="#c46217" stroke-width="2"><path d="M450 62H865 M450 78H865 M450 94H865"/>
+<path d="M516 51V130 M656 51V130 M796 51V130" marker-end="url(#tip)"/></g>
+<rect x="446" y="275" width="420" height="80" fill="#b1dae4"/>
+<path d="M481 275V140H551V275 M621 275V140H691V275 M761 275V140H831V275" fill="#12688a"/>
+<path d="M586 100V355 M726 100V355" stroke="#d75d00" stroke-width="2" stroke-dasharray="6 5"/>
+<path d="M446 320H866" stroke="#007658" stroke-width="4"/>
+<text x="456" y="305">玻璃基底</text><text x="456" y="344">绿色横线为探测面</text>
+<text x="440" y="390">虚线处相邻周期的电场和磁场一一对应</text></svg>
+<h2>为什么只算一个周期也能得到全部场量</h2>
+<p>仿真从零电磁场开始。每步，网格点通过相邻磁场的差值更新电场，再通过相邻电场的差值更新磁场。把任意点平移一个周期，材料、相邻场量和入射光均相同。横向边界首尾相接，吸收层只随高度变化。因此每次更新都保持这一关系。最后在 GPU 上展开全部 18 个分量，写出完整网格。</p>
+<h2>两个会改变答案的细节</h2>
+<p>光源能量按整个平面归一化。XL 面积是 S 的 64 倍，振幅因而是 S 的 1/8。直接复制 S 的结果会把振幅放大八倍。</p>
+<p>探测器要对 102,400 个点求平均。原版先分成 256 组，每组连续 400 点。每经过 32 组就正好平移一个周期，所以只需计算 32 个不同的组和。随后按原顺序把每个组和累加八次，保留浮点加法造成的舍入。</p>
+<h2>测试边界</h2>
+<p>320 × 320 × 300，8,392 步，633 nm，正入射，零初场。每次输出 2,211,840,028 字节，包含网格尺寸、电磁场、吸收层辅助量和探测器复振幅。横向材料、光源或边界条件一旦破坏平移对称性，这项优化就不能直接使用。</p>
+<small>作业 334039 · octave A100-PCIE-40GB · 原版含进程启动、建模、即时编译和写出，CUDA 使用预编译程序并计入初始化和写出。临时目录文件写入计至关闭文件，未强制刷盘。原版测一次，CUDA 取三次中位数。</small></html>

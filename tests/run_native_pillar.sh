@@ -26,6 +26,11 @@ run_file() {
   cat state state.phasor | cmp - "$root/tests/data/upstream_m.bin"
   rm state state.phasor
 }
+if [[ ${1:-} == --xl ]]; then
+  run_native x upstream_xl.bin xl
+  run_native y upstream_xl_y.bin xl
+  exit 0
+fi
 if [[ ${1:-} == --both ]]; then
   run_native x upstream_s.bin s
   run_native y upstream_s_y.bin s
