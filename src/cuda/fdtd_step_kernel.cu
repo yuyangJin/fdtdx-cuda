@@ -769,7 +769,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
     const int first_left = width == nz ? 0 : (monitor_z + width/2) % width - width;
-    constexpr int small_threads = 160, medium_threads = 640;
+    // M's 80x80 plane is divisible by both values. 320 threads leaves the
+    // same coalesced plane traversal with slightly lower scheduling overhead
+    // than the former 640-thread block on A100.
+    constexpr int small_threads = 160, medium_threads = 320;
     static_assert(pillar::small.nx*pillar::small.ny % small_threads == 0);
     static_assert(pillar::large.nx*pillar::large.ny % threads == 0);
     static_assert(pillar::medium.nx*pillar::medium.ny % medium_threads == 0);
