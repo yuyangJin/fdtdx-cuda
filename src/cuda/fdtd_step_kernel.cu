@@ -132,17 +132,14 @@ int main(int argc, char** argv) {
   std::vector<unsigned char> material_ids;
   float material_values[256] = {};
   int material_count = 0;
+  float *profiles = nullptr;
   if (native) {
     const float values[] = {1.f, float(1./(1.45*1.45)), .25f};
     CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, values, sizeof(values)));
-    float *profiles = nullptr;
     CUDA_OK(cudaMalloc(&profiles, 12*nz*nf));
     CUDA_OK(cudaMemset(profiles, 0, 12*nz*nf));
     pillar::cpml<<<(nz+127)/128,128>>>(profiles, profiles+6*nz, grid);
     CUDA_OK(cudaGetLastError());
-    CUDA_OK(cudaMemcpyToSymbol(c_a_profile, profiles, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
-    CUDA_OK(cudaMemcpyToSymbol(c_b_profile, profiles+6*nz, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
-    CUDA_OK(cudaFree(profiles));
   } else if (z_profile) {
     if (nz > MAX_PROFILE_Z) {
       if (z_profile_explicit) {
@@ -300,7 +297,11 @@ int main(int argc, char** argv) {
   const size_t field_bytes = 3*nf*n;
   CUDA_OK(alloc(&dE, field_bytes)); CUDA_OK(alloc(&dH,field_bytes)); CUDA_OK(alloc(&dpE,2*field_bytes)); CUDA_OK(alloc(&dpH,2*field_bytes));
   if (native) {
-    da=db=dik=die=dim=dse=dsh=nullptr;
+    // Consecutive threads access distinct z coefficients. Global reads can
+    // coalesce these addresses, while constant loads serialize each address.
+    da=profiles;
+    db=profiles+6*nz;
+    dik=die=dim=dse=dsh=nullptr;
   } else {
     CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
   }
@@ -406,7 +407,8 @@ int main(int argc, char** argv) {
   auto launch_e = [&](cudaStream_t s, float* h_in, float* pe_in, float* e_in,
                       float* e_out, float* pe_out, int time_step) -> cudaError_t {
     if (use_lossless) update_e_lossless_kernel<<<blocks,threads,0,s>>>(h_in,pe_in,db,da,dik,e_in,die,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (in_place) update_e_kernel<true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,nullptr,db,da,dik,nullptr,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (in_place) update_e_kernel<true, true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,nullptr,db,da,dik,nullptr,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
+    else if (native) update_e_kernel<true, true, false, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else if (sparse_psi) update_e_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else if (z_profile) update_e_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,d_material_id,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
     else update_e_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(h_in,pe_in,db,da,dik,e_in,die,nullptr,dse,e_out,pe_out,dsrc_e,src_z,source_stride,time_step,nx,ny,nz,c,eta0,material_first);
@@ -415,7 +417,8 @@ int main(int argc, char** argv) {
   auto launch_h = [&](cudaStream_t s, float* e_in, float* ph_in, float* h_in,
                       float* h_out, float* ph_out, int time_step) -> cudaError_t {
     if (use_lossless) update_h_lossless_kernel<<<blocks,threads,0,s>>>(e_in,ph_in,db,da,dik,h_in,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,pml,zero_interior_psi,c);
-    else if (in_place) update_h_kernel<true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,nullptr,db,da,dik,nullptr,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else if (in_place) update_h_kernel<true, true, true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,nullptr,db,da,dik,nullptr,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
+    else if (native) update_h_kernel<true, true, false, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else if (sparse_psi) update_h_kernel<true, true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else if (z_profile) update_h_kernel<true><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
     else update_h_kernel<false><<<blocks,threads,3*threads*sizeof(float),s>>>(e_in,ph_in,db,da,dik,h_in,dim,dsh,h_out,ph_out,dsrc_h,src_z,source_stride,time_step,nx,ny,nz,c,eta0);
@@ -567,5 +570,5 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }

@@ -78,7 +78,7 @@ __device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, cons
   return inv_eps[component * n + q];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, bool GlobalProfile = false>
 __global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
                                 const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
@@ -114,9 +114,9 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   if constexpr (SparsePsi) {
     // With zero initial memory, only the two z differences can drive psi.
     // Both ping-pong buffers are cleared before the first launch.
-    const float az = c_a_profile[2 * nz + k];
+    const float az = GlobalProfile ? a[2 * nz + k] : c_a_profile[2 * nz + k];
     if (az != 0.0f) {
-      const float bz = c_b_profile[2 * nz + k];
+      const float bz = GlobalProfile ? b[2 * nz + k] : c_b_profile[2 * nz + k];
       p1 = bz * psi[N + q] + az * dzHy;
       p2 = bz * psi[2*N + q] + az * dzHx;
       psi_out[N + q] = p1;
@@ -154,7 +154,7 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
-template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false>
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false, bool GlobalProfile = false>
 __global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi_in, const float* __restrict__ b,
                                 const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H_in,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
@@ -190,9 +190,9 @@ __global__ void update_h_kernel(const float* __restrict__ E, const float* __rest
   if constexpr (SparsePsi) {
     // With zero initial memory, only the two z differences can drive psi.
     // Both ping-pong buffers are cleared before the first launch.
-    const float az = c_a_profile[5 * nz + k];
+    const float az = GlobalProfile ? a[5 * nz + k] : c_a_profile[5 * nz + k];
     if (az != 0.0f) {
-      const float bz = c_b_profile[5 * nz + k];
+      const float bz = GlobalProfile ? b[5 * nz + k] : c_b_profile[5 * nz + k];
       p1 = bz * psi[N + q] + az * dzEy;
       p2 = bz * psi[2*N + q] + az * dzEx;
       psi_out[N + q] = p1;
