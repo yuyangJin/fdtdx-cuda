@@ -408,6 +408,7 @@ __device__ inline float2 sum_complex_warp(float2 x) {
 
 // 160 x 160 plane: upstream reduces 128 consecutive groups of 200 points.
 // Each warp handles four groups spaced 32 apart, in the second-stage order.
+template<bool Planes>
 __global__ void large_plane_phasor(const float* E, float* ph, const float* phase,
                                    int z, int nz, int t) {
   constexpr int side = 160, area = side * side;
@@ -420,7 +421,8 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
     for (int k = lane; k < 200; k += 32) {
       const int p = group * 200 + k, i = p / side, j = p % side;
       int prev = component ? i*side + prev_periodic(j, side) : prev_periodic(i, side)*side + j;
-      float v = detector_sample(field, p*nz+z, prev*nz+z, z, nz);
+      float v = Planes ? detector_sample(field, z*area+p, z*area+prev, z, nz, area)
+                       : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
       acc.x += v * phase[2*t];
       acc.y += v * phase[2*t+1];
     }

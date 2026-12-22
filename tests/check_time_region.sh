@@ -8,20 +8,21 @@ nvidia-smi --query-gpu=name --format=csv,noheader | grep A100
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 nvcc -O3 --fmad=false -arch=sm_80 -Iinclude -Isrc/cuda tests/time_block_region.cu -o "$tmp/run"
-for seed in 57 157 60 160; do
+for seed in 57 157 60 160 61 161; do
   opts=()
   if [[ $seed == *60 ]]; then opts+=(planes); fi
+  if [[ $seed == *61 ]]; then opts+=(large); fi
   python - "$tmp/input" "$seed" "${opts[@]}" <<'PY'
 import struct, sys
 import numpy as np
-shape = (8,80,97) if sys.argv[3:] else (9,8,97)
+shape = {"large": (8,160,97), "planes": (8,80,97), "depth": (9,8,97)}[sys.argv[3] if sys.argv[3:] else "depth"]
 print("shape", shape, "seed", sys.argv[2])
 rng = np.random.default_rng(int(sys.argv[2]))
 data = np.zeros((48,*shape),np.float32)
 data[:6] = rng.normal(size=data[:6].shape)
 data[24:42] = 1
 # Exercise both the z endpoints and the dependency across the cuts.
-for k in [0,1,28,29,30,31,32,33,62,63,64,95,96]:
+for k in [0,1,20,21,22,23,24,25,28,29,30,31,32,33,46,47,48,62,63,64,71,72,95,96]:
     data[[20,23],:,:,k] = -0.5
     data[[26,29],:,:,k] = 0.5
     data[[7,8,13,14],:,:,k] = rng.normal(size=(4,*shape[:2]))

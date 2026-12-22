@@ -16,7 +16,7 @@ reject s --plane-layout
 reject m --plane-layout --depth-layout
 reject m --double-buffer --plane-layout
 reject xl --time-block 64 24 --plane-layout
-reject l --time-block 32 8 --plane-layout
+reject l --time-block 24 8 --depth-layout
 # A source and material interface away from integer grid lines. Exercise
 # capture threshold, exact batch multiples, tail, and no graph.
 for steps in 1 47 48 49 811; do

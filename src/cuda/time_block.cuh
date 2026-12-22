@@ -3,20 +3,22 @@
 #include "pillar.cuh"
 
 namespace time_block {
-// One warp covers consecutive depths. A slab spans the entire periodic xy
+// A slab spans the entire periodic xy
 // plane, so it needs no halo exchanges along x and y.
-template<bool Electric, bool Planes = false>
+template<bool Electric, int PlaneSide = 0>
 __global__ void update(float* field, const float* opposite, float* psi,
                        const unsigned char* material, const float* a, const float* b,
                        const float* source, int step, pillar::Grid g,
                        int begin, int end, float c) {
-  // M has 6400 samples per plane. A block covers 128 consecutive
+  constexpr bool Planes = PlaneSide != 0;
+  constexpr int row = Planes ? PlaneSide : 1;
+  // A transverse block covers 128 consecutive
   // transverse samples, so all lanes share a depth even after a slab shift.
   const int k = begin + (Planes ? blockIdx.z : blockIdx.z * blockDim.x + threadIdx.x);
   if (k >= end) return;
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  const int i = Planes ? p / pillar::medium.ny : blockIdx.y;
-  const int j = Planes ? p % pillar::medium.ny : blockIdx.x * blockDim.y + threadIdx.y;
+  const int i = Planes ? p / row : blockIdx.y;
+  const int j = Planes ? p % row : blockIdx.x * blockDim.y + threadIdx.y;
   const int plane = g.nx*g.ny, n = plane*g.nz;
   const int q = Planes ? k*plane+p : (i*g.ny+j)*g.nz+k;
   const int x = Electric ? prev_periodic(i,g.nx) : next_periodic(i,g.nx);

@@ -229,12 +229,12 @@ FDTD_SIZE=l srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/
 
 [物理示意、并行计算和实测结果](docs/native_grids.html)
 
-### M 网格的时间分块
+### M 和 L 网格的时间分块
 
-M 默认沿 z 方向按 64 层分块，每块连续推进最多 24 步。S、XL、L
+M 默认沿 z 方向按 64 层分块，每块连续推进最多 24 步。L 每块 24 层、最多 11 步。S、XL
 保留各自的原更新顺序。可用 `--double-buffer` 回退到整网格双缓冲，
 或用 `--in-place` 选择整网格原地更新。原生介质柱入口可显式指定
-`--time-block 宽度 步数`，宽度取 32、64、128，每块步数为 1 到
+`--time-block 宽度 步数`，宽度取 32、64、128，L 的横截面布局还支持 16、24、40、48。每块步数为 1 到
 宽度的一半减一，不能同时指定双缓冲。可与 `--steps N` 联用。
 
 ```bash
@@ -247,7 +247,7 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pill
 
 ### 时间分块的 CUDA Graph 调度
 
-原生 M 的 64 层、24 步配置默认启用 CUDA Graph。一次捕获一批场更新、
+M 的 64 层、24 步和 L 的 24 层、11 步配置默认启用 CUDA Graph。一次捕获一批场更新、
 光源注入和探测器采样，后续批次只替换光源和相位数据。用
 `--no-block-graph` 关闭重放，保留时间分块。其他分块配置可显式加
 `--block-graph`。不足两个完整批次时直接执行。文件输入的
@@ -280,12 +280,12 @@ for size in s m; do
 done
 ```
 
-### M 按横截面连续存放场数据
+### M 和 L 按横截面连续存放场数据
 
-M 时间分块默认使用 `--plane-layout`。每次 128 个线程覆盖同一 z 层的
+M 和 L 时间分块默认使用 `--plane-layout`。每次 128 个线程覆盖同一 z 层的
 128 个连续点，场、吸收层历史量和材料编号采用 [z,x,y] 存放。
-输出时使用 15.36 MB 显存逐分量恢复 [x,y,z]，无需更改读取程序。
-`--depth-layout` 恢复 #59 的布局。这两个开关仅用于开启时间分块的 M。
+输出时使用一份单分量缓冲区（M 15.36 MB，L 122.88 MB）逐分量恢复 [x,y,z]，无需更改读取程序。
+`--depth-layout` 恢复 #59 的布局。这两个开关仅用于开启时间分块的 M 和 L。L 使用旧布局时须指定兼容的分块宽度，例如 `--time-block 64 24 --depth-layout`。
 以下命令分别验证局部更新、完整结果和同卡端到端耗时。
 
 ```bash
@@ -294,4 +294,18 @@ make -j2
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_time_region.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_plane_layout.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 tests/benchmark_native_grids.sh
+```
+
+### L 的时间分块回归
+
+沿用上文原版 L 分段参考文件。三个作业分别验证第 4096 步的多种参数、
+x 和 y 偏振的中间状态及 y 偏振全程、x 偏振六次交替全程计时。
+`--double-buffer` 可恢复 L 原先的整网格更新。
+
+```bash
+source scripts/load_env.sh
+make -j2
+for mode in prefix checkpoints full; do
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_large_planes.sh "$mode"
+done
 ```

@@ -66,24 +66,31 @@ int main(int argc, char** argv) {
       } else if (option == "--time-block" && !width && i+2 < argc) {
         width = positive(++i, 128);
         depth = positive(++i, width/2-1);
-        valid = valid && (width == 32 || width == 64 || width == 128);
+        valid = valid && (width == 32 || width == 64 || width == 128 ||
+                          (large && (width == 16 || width == 24 || width == 40 || width == 48)));
       } else valid = false;
     }
     if (!valid || (width && buffer_set && !in_place)) {
       std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--width-nm X Y] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
-    // The M working set fits L2 in 64-plane slabs. Smaller grids and
-    // the large transverse plane of L favor the original schedules.
-    if (!width && !buffer_set && !small && !large) {
-      width = 64;
-      depth = 24;
+    // An L plane holds four times as many samples as an M plane.
+    // Use a thinner slab to leave room for the CPML history in L2.
+    const int default_width = large ? 24 : 64;
+    const int default_depth = large ? 11 : 24;
+    if (!width && !buffer_set && !small) {
+      width = default_width;
+      depth = default_depth;
     }
-    if (!graph_set && width == 64 && depth == 24 && !small && !large)
+    if (!graph_set && width == default_width && depth == default_depth && !small)
       block_graph = true;
-    if (!layout_set) planes = width && !small && !large;
-    if (layout_set && (!width || small || large)) {
-      std::fprintf(stderr, "layout selection requires time-blocked M\n");
+    if (!layout_set) planes = width && !small;
+    if (layout_set && (!width || small)) {
+      std::fprintf(stderr, "layout selection requires time-blocked M or L\n");
+      return 1;
+    }
+    if (width && !planes && width != 32 && width != 64 && width != 128) {
+      std::fprintf(stderr, "this slab width requires --plane-layout\n");
       return 1;
     }
     if (block_graph && !width) {
@@ -515,9 +522,10 @@ int main(int argc, char** argv) {
   };
   auto measure_plane = [&](int step) {
     if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
-    else if (nx == 160 && ny == 160)
-      large_plane_phasor<<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
-    else if (planes) plane_phasor_kernel<true><<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+    else if (nx == 160 && ny == 160) {
+      if (planes) large_plane_phasor<true><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
+      else large_plane_phasor<false><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
+    } else if (planes) plane_phasor_kernel<true><<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
     else plane_phasor_kernel<false><<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
   };
   if (width) {
@@ -525,6 +533,7 @@ int main(int argc, char** argv) {
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
     const int first_cut = (monitor_z + width/2) % width;
+    static_assert(pillar::large.nx*pillar::large.ny % threads == 0);
     static_assert(pillar::medium.nx*pillar::medium.ny % threads == 0);
     std::fprintf(stderr,"field_layout=%s\n",planes ? "zxy" : "xyz");
     const dim3 block = planes ? dim3(threads) : dim3(width, threads/width);
@@ -558,8 +567,9 @@ int main(int argc, char** argv) {
       return cudaSuccess;
     };
     auto enqueue_batch = [&](int base, int count) {
-      return planes ? launch_batch(std::true_type{},base,count)
-                    : launch_batch(std::false_type{},base,count);
+      if (!planes) return launch_batch(std::integral_constant<int,0>{},base,count);
+      if (large) return launch_batch(std::integral_constant<int,pillar::large.ny>{},base,count);
+      return launch_batch(std::integral_constant<int,pillar::medium.ny>{},base,count);
     };
     int base = 0;
     if (block_graph && steps >= 2*depth) {
