@@ -443,9 +443,13 @@ struct CudaStepper::Impl {
     return true;
   }
 
-  bool sample(const FieldProbe& region, std::vector<float>& output, std::string* error) {
-    if (!is_initialized || step_index == 0)
-      return fail(error, "sampling requires a completed step");
+  struct Samples {
+    size_t cells, stride;
+    float* frames;
+  };
+
+  bool prepare_samples(const FieldProbe& region, size_t frames, Samples& layout,
+                       std::vector<float>& output, std::string* error) {
     const auto size = region.extent;
     if (region.x < 0 || region.y < 0 || region.z < 0 ||
         size.nx <= 0 || size.ny <= 0 || size.nz <= 0 ||
@@ -454,12 +458,16 @@ struct CudaStepper::Impl {
       return fail(error, "invalid detector bounds or component mask");
     const size_t count = cell_count(size);
     const unsigned channels = __builtin_popcount(region.components);
-    size_t values = count*channels;
-    // Ping-pong between the sample array and the first partial sums.
+    const size_t stride = region.reduce_volume ? channels : count*channels;
+    size_t scratch = 0;
     if (region.reduce_volume && count > 1) {
+      scratch = channels*count;
       const unsigned width = probe::row_width(count);
-      values += channels*((count+width-1)/width);
+      if (count > width) scratch += channels*((count+width-1)/width);
     }
+    if (scratch > output.max_size() || frames > (output.max_size()-scratch)/stride)
+      return fail(error, "sample history too large");
+    const size_t values = scratch + stride*frames;
     if (values > probe_capacity) {
       if (!cuda_fail(cudaFree(probe_buffer), "release sample buffer", error)) return false;
       probe_buffer = nullptr;
@@ -468,24 +476,34 @@ struct CudaStepper::Impl {
         return false;
       probe_capacity = values;
     }
-    output.resize(region.reduce_volume ? channels : values);
+    output.resize(stride*frames);
+    layout = {count,stride,probe_buffer+scratch};
+    return true;
+  }
+
+  bool enqueue_sample(const FieldProbe& region, size_t count, float* frame, std::string* error) {
+    const bool reduce = region.reduce_volume && count > 1;
+    float* result = reduce ? probe_buffer : frame;
     const unsigned grid = (count+255)/256;
     // After each swap dHo holds H from the preceding half-step, including
     // the second update of a two-step graph replay.
     const probe::Materials materials{die,dim,d_material_id};
     if (region.exact_interpolation)
-      probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
+      probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,result,count,materials);
     else
-      probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
+      probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,result,count,materials);
     if (!cuda_fail(cudaGetLastError(), "launch field sampling", error)) return false;
-    float* result = probe_buffer;
-    if (region.reduce_volume && count > 1) {
+    if (reduce) {
+      const unsigned channels = __builtin_popcount(region.components);
       float* next = result + channels*count;
       const unsigned means = __builtin_popcount(region.components & 0x3fu);
       for (size_t remaining=count; remaining>1;) {
         const unsigned width = probe::row_width(remaining);
         const unsigned rows = (remaining+width-1)/width;
         const unsigned threads = 32*((width+511)/512);
+        // Intermediate sums alternate between the two scratch regions.
+        // The last block writes its result directly into this frame.
+        if (rows == 1) next = frame;
         probe::reduce_rows<<<dim3(rows,channels),threads,0,stream>>>(
             result,next,remaining,width,rows == 1 ? means : 0,1.f/float(count));
         if (!cuda_fail(cudaGetLastError(), "reduce field samples", error)) return false;
@@ -493,7 +511,11 @@ struct CudaStepper::Impl {
         remaining = rows;
       }
     }
-    return cuda_fail(cudaMemcpyAsync(output.data(),result,output.size()*sizeof(float),
+    return true;
+  }
+
+  bool download(const Samples& layout, std::vector<float>& output, std::string* error) {
+    return cuda_fail(cudaMemcpyAsync(output.data(),layout.frames,output.size()*sizeof(float),
                                      cudaMemcpyDeviceToHost,stream), "copy samples", error) &&
            cuda_fail(cudaStreamSynchronize(stream), "finish sampling", error);
   }
@@ -563,7 +585,35 @@ bool CudaStepper::copy_state(CaseData& output, std::string* error) const {
 }
 bool CudaStepper::sample_fields(const FieldProbe& region, std::vector<float>& output,
                                 std::string* error) const {
-  return impl_->sample(region,output,error);
+  if (!impl_->is_initialized || impl_->step_index == 0)
+    return fail(error, "sampling requires a completed step");
+  Impl::Samples samples;
+  return impl_->prepare_samples(region,1,samples,output,error) &&
+         impl_->enqueue_sample(region,samples.cells,samples.frames,error) &&
+         impl_->download(samples,output,error);
+}
+
+bool CudaStepper::run_sampled(const FieldProbe& region, const std::vector<int>& completed_steps,
+                              std::vector<float>& output, std::string* error) {
+  if (!impl_->is_initialized) return fail(error, "CUDA stepper is not initialized");
+  if (completed_steps.empty()) return fail(error, "sample schedule is empty");
+  int previous = current_step();
+  for (int end : completed_steps) {
+    if (end <= previous) return fail(error, "sample steps must increase from current_step");
+    if ((impl_->has_source && end > impl_->source.steps) ||
+        (impl_->has_detector && end > impl_->detector.steps))
+      return fail(error, "sample schedule exceeds source or detector length");
+    previous = end;
+  }
+  Impl::Samples samples;
+  if (!impl_->prepare_samples(region,completed_steps.size(),samples,output,error)) return false;
+  float* frame = samples.frames;
+  for (int end : completed_steps) {
+    if (!run(current_step(),end-current_step(),error) ||
+        !impl_->enqueue_sample(region,samples.cells,frame,error)) return false;
+    frame += samples.stride;
+  }
+  return impl_->download(samples,output,error);
 }
 bool CudaStepper::copy_detector_phasor(std::vector<float>& output,
                                        std::string* error) const {

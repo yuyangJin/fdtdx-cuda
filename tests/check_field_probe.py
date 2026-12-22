@@ -89,6 +89,7 @@ def check(shape, dense, tmp):
     for mode in ("graph","stream"):
         subprocess.run([root/"build/field_probe",binary,tmp/"out",mode],check=True)
         with (tmp/"out").open("rb") as f:
+            histories = {key: [] for key in ("top","reduced","surface","raw")}
             for end, aligned, raw in refs:
                 values = np.asarray(metrics(aligned,data[36:39],data[39:42]))
                 raw_values = np.asarray(metrics(raw,data[36:39],data[39:42]))
@@ -102,6 +103,8 @@ def check(shape, dense, tmp):
                                   ("metrics",values), ("negative_z",-values[3:,:,:, -1:]),
                                   ("mixed",mixed), ("eager",eager),
                                   ("reduced",np.asarray(full)), ("surface",np.asarray(surface))):
+                    if name in histories:
+                        histories[name].append(ref)
                     actual = np.fromfile(f,np.float32,ref.size).reshape(ref.shape)
                     diff = np.abs(actual-ref)
                     print(shape,mode,end,name,"array_equal",np.array_equal(ref,actual),
@@ -112,6 +115,14 @@ def check(shape, dense, tmp):
                     if name == "metrics" and ref.tobytes() != actual.tobytes():
                         print("component mismatches", (ref!=actual).reshape(4,-1).sum(axis=1))
                     assert ref.tobytes() == actual.tobytes()
+            for name, frames in histories.items():
+                ref = np.stack(frames)
+                actual = np.fromfile(f,np.float32,ref.size).reshape(ref.shape)
+                diff = np.abs(actual-ref)
+                print(shape,mode,"history",name,"array_equal",np.array_equal(ref,actual),
+                      "max_abs",diff.max(),"max_rel",(diff/(np.abs(ref)+1.e-30)).max(),
+                      "nonzero",np.count_nonzero(diff),flush=True)
+                assert ref.tobytes() == actual.tobytes()
             assert not f.read(1)
 
 

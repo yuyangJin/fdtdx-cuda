@@ -1,5 +1,6 @@
 #include "fdtdx_cuda/cuda_stepper.hpp"
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <utility>
@@ -65,6 +66,21 @@ int main(int argc, char** argv) {
   for (int i=0; i<100; ++i) if (!solver.sample_fields(surface,values,&error)) return failed();
   std::cout << argv[3] << " reduced_surface_us="
             << std::chrono::duration<double,std::micro>(Clock::now()-begin).count()/100 << '\n';
+  for (auto region : {top,reduced,surface_sum,raw}) {
+    if (!solver.initialize(nullptr,nullptr,&error)) return failed();
+    if (solver.run_sampled(region,{},values) || solver.run_sampled(region,{0},values) ||
+        solver.run_sampled(region,{2,2},values) || solver.run_sampled(region,{2,1},values) ||
+        solver.run_sampled(FieldProbe{},{1},values) || solver.current_step() != 0) return 1;
+    if (!solver.run_sampled(region,{2,3,5},values,&error)) return failed();
+    out.write(reinterpret_cast<const char*>(values.data()),values.size()*sizeof(float));
+    if (solver.current_step() != 5 || solver.run_sampled(region,{5},values)) return 1;
+    // Reusing the same buffer across nonzero starting steps must be safe.
+    if (!solver.run_sampled(region,{6,8},values,&error) || solver.current_step()!=8) return failed();
+    std::vector<float> last;
+    if (!solver.sample_fields(region,last,&error)) return failed();
+    if (values.size()!=2*last.size() ||
+        std::memcmp(last.data(),values.data()+last.size(),last.size()*sizeof(float))) return 1;
+  }
   out.close();
   return !out;
 }

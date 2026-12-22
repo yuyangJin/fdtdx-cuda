@@ -68,3 +68,6 @@ build/bic_transmission: src/tools/bic_transmission.cpp include/fdtdx_cuda/bic_tr
 
 build/field_probe: tests/field_probe.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
 	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@
+
+build/benchmark_probe_history: tests/benchmark_probe_history.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@

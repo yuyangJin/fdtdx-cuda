@@ -133,6 +133,28 @@ make build/field_probe
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_probe_sizes.py
 ```
 
+### 按时间步批量采样
+
+如果只在仿真结束后分析探测结果，可以让 GPU 先保存一批数据，最后一次回传。
+例如从第 0 步开始，推进到第 5 步，记录其中三个时刻的结果。
+
+```cpp
+std::vector<float> history;
+if (!solver.run_sampled(plane, {2, 3, 5}, history, &error)) throw std::runtime_error(error);
+```
+
+步数表示已完成的 E/H 更新对数，必须严格递增且大于当前步数。输出按时间排列，
+每帧与 `sample_fields` 一致。空列表、越界区域和超出光源或探测器长度的请求
+会在推进前失败。若有 F 帧、C 个分量、每帧 N 点，逐点模式需要 4FCN 字节
+的设备历史空间，区域统计只需 4FC 字节，另加一帧的计算临时空间。
+长序列可以分批调用，仍使用绝对步数。
+
+```bash
+source scripts/load_env.sh
+make build/benchmark_probe_history
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_probe_history
+```
+
 ## 构建
 
 ```bash

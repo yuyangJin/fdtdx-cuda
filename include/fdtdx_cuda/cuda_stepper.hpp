@@ -74,6 +74,12 @@ class CudaStepper {
   bool sample_fields(const FieldProbe& probe, std::vector<float>& output,
                      std::string* error = nullptr) const;
 
+  // Advance to each absolute completed-step count and sample there. Counts
+  // must be strictly increasing and greater than current_step(). The result
+  // concatenates sample_fields frames in time order, with one host transfer.
+  bool run_sampled(const FieldProbe& probe, const std::vector<int>& completed_steps,
+                   std::vector<float>& output, std::string* error = nullptr);
+
   // Return the four detector accumulators in the order Re(Ex), Im(Ex),
   // Re(Ey), Im(Ey).  This is valid after detector-backed steps.
   bool copy_detector_phasor(std::vector<float>& output,
