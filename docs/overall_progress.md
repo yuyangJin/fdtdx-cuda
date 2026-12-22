@@ -149,6 +149,10 @@ A100 测量中，多 GPU CLI wall time 约 12.36 秒，单 GPU CUDA CLI wall tim
 8.30 秒。当前实现约为 0.67 倍，通信和每步同步开销超过了双 GPU 的计算收益，
 因此该 CLI 目前作为可运行的精度正确原型，不能计入正式加速比。
 
+另外直接使用未修改 fdtdx reference 重新生成了 1,024 步结果，再比较多 GPU CLI
+输出。E、H、psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、
+`nonzero=0`。这条验证覆盖了多 GPU CLI 到原始 fdtdx 的直接精度链路。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
