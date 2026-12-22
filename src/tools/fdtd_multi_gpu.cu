@@ -89,7 +89,7 @@ void allocate_part(Part& part, int device, int offset, int owned,
                    const std::vector<unsigned char>& material,
                    const std::vector<float>& materials,
                    const std::vector<float>& source_e,
-                   const std::vector<float>& source_h, int source_bytes) {
+                   const std::vector<float>& source_h, int source_bytes, int source_z) {
   const int nx = state.shape.nx, ny = state.shape.ny, nz = state.shape.nz;
   const int plane = nx * ny;
   part.device = device; part.offset = offset; part.owned = owned;
@@ -121,7 +121,9 @@ void allocate_part(Part& part, int device, int offset, int owned,
   check(cudaMemcpy(part.a,a.data(),a.size()*sizeof(float),cudaMemcpyHostToDevice), "copy a");
   check(cudaMemcpy(part.b,b.data(),b.size()*sizeof(float),cudaMemcpyHostToDevice), "copy b");
   check(cudaMemcpy(part.material,ids.data(),ids.size(),cudaMemcpyHostToDevice), "copy material");
-  if (source_bytes > 0) {
+  const bool source_is_local = source_bytes > 0 &&
+      source_z >= offset && source_z < offset + owned;
+  if (source_is_local) {
     check(cudaMalloc(&part.src_e,source_bytes), "alloc source E");
     check(cudaMalloc(&part.src_h,source_bytes), "alloc source H");
     check(cudaMemcpy(part.src_e,source_e.data(),source_bytes,cudaMemcpyHostToDevice), "copy source E");
@@ -225,8 +227,8 @@ int main(int argc, char** argv) {
   std::vector<float> src_e,src_h;
   if(has_source){src_e.assign(source.source_e.begin(),source.source_e.begin()+steps*3*plane);src_h.assign(source.source_h.begin(),source.source_h.begin()+steps*3*plane);}
   const int split=nz/2; Part parts[2];
-  allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes);
-  allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes);
+  allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes,source_z);
+  allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
   for(int step=0;step<steps;++step){
