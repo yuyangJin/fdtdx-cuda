@@ -10,10 +10,11 @@
 #include <cstring>
 #include <chrono>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace {
-constexpr int nx = 8, ny = 8, nz = 16, steps = 4;
+constexpr int nx = 8, ny = 8, nz = 16, default_steps = 4;
 constexpr int plane = nx * ny;
 constexpr int cells = plane * nz;
 constexpr float c = 0.99f / 1.7320508075688772f;
@@ -144,9 +145,37 @@ void launch_domain(Part& p, bool electric) {
   check(cudaDeviceSynchronize(), "sync domain kernel");
 }
 
+void launch_domain_no_sync(Part& p, bool electric) {
+  check(cudaSetDevice(p.device), "set launch device");
+  const int n = plane * p.local_nz;
+  const int blocks = (n + 127) / 128;
+  if (electric)
+    domain_decomp::update_sparse_z_profile<true><<<blocks,128>>>(
+        p.h, p.pe, p.a, p.b, p.e, p.h, p.material, p.e, p.pe, nullptr, -1, 0,
+        nx, ny, p.local_nz, c, eta0);
+  else
+    domain_decomp::update_sparse_z_profile<false><<<blocks,128>>>(
+        p.e, p.ph, p.a, p.b, p.e, p.h, p.material, p.h, p.ph, nullptr, -1, 0,
+        nx, ny, p.local_nz, c, eta0);
+  check(cudaGetLastError(), "launch concurrent domain kernel");
+}
+
+void launch_domain_both(Part& first, Part& second, bool electric) {
+  std::thread first_thread([&] { launch_domain_no_sync(first, electric); });
+  std::thread second_thread([&] { launch_domain_no_sync(second, electric); });
+  first_thread.join();
+  second_thread.join();
+  check(cudaSetDevice(first.device), "sync first concurrent domain");
+  check(cudaDeviceSynchronize(), "sync first concurrent domain kernel");
+  check(cudaSetDevice(second.device), "sync second concurrent domain");
+  check(cudaDeviceSynchronize(), "sync second concurrent domain kernel");
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  const bool benchmark = argc > 1 && std::strcmp(argv[1], "benchmark") == 0;
+  const int steps = benchmark ? 1000 : default_steps;
   int count = 0;
   check(cudaGetDeviceCount(&count), "get device count");
   if (count < 2) {
@@ -202,27 +231,69 @@ int main() {
 
   const int full_blocks = (cells + 127) / 128;
   double halo_ms = 0.0;
+  double domain_compute_ms = 0.0;
+  double single_gpu_ms = 0.0;
+  if (benchmark) {
+    check(cudaSetDevice(0), "benchmark single GPU device");
+    const auto single_start = std::chrono::steady_clock::now();
+    for (int step = 0; step < steps; ++step) {
+      update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
+          rh,nullptr,rb,ra,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,nullptr,-1,plane,step,nx,ny,nz,c,eta0,true);
+      check(cudaGetLastError(), "benchmark single E launch");
+      update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
+          re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,eta0);
+      check(cudaGetLastError(), "benchmark single H launch");
+    }
+    check(cudaDeviceSynchronize(), "benchmark single GPU sync");
+    single_gpu_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - single_start).count();
+  }
   for (int step = 0; step < steps; ++step) {
-    check(cudaSetDevice(0), "reference device E");
-    update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
-        rh,nullptr,rb,ra,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,nullptr,-1,plane,step,nx,ny,nz,c,eta0,true);
-    check(cudaSetDevice(1), "domain E device 1"); launch_domain(parts[1], true);
-    check(cudaSetDevice(0), "domain E device 0"); launch_domain(parts[0], true);
+    if (!benchmark) {
+      check(cudaSetDevice(0), "reference device E");
+      update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
+          rh,nullptr,rb,ra,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,nullptr,-1,plane,step,nx,ny,nz,c,eta0,true);
+    }
+    auto domain_start = std::chrono::steady_clock::now();
+    if (benchmark) {
+      launch_domain_both(parts[0], parts[1], true);
+    } else {
+      check(cudaSetDevice(1), "domain E device 1"); launch_domain(parts[1], true);
+      check(cudaSetDevice(0), "domain E device 0"); launch_domain(parts[0], true);
+    }
+    domain_compute_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - domain_start).count();
     auto halo_start = std::chrono::steady_clock::now();
     exchange_plane(parts[0],parts[1],parts[0].e,parts[1].e,parts[0].e_pack,parts[1].e_pack,8,0);
     exchange_plane(parts[1],parts[0],parts[1].e,parts[0].e,parts[1].e_pack,parts[0].e_pack,1,parts[0].local_nz-1);
     halo_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - halo_start).count();
     check(cudaSetDevice(0), "reference sync E"); check(cudaDeviceSynchronize(), "reference E sync");
-    check(cudaSetDevice(0), "reference device H");
-    update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
-        re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,eta0);
-    check(cudaSetDevice(1), "domain H device 1"); launch_domain(parts[1], false);
-    check(cudaSetDevice(0), "domain H device 0"); launch_domain(parts[0], false);
+    if (!benchmark) {
+      check(cudaSetDevice(0), "reference device H");
+      update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<full_blocks,128,0>>>(
+          re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,eta0);
+    }
+    domain_start = std::chrono::steady_clock::now();
+    if (benchmark) {
+      launch_domain_both(parts[0], parts[1], false);
+    } else {
+      check(cudaSetDevice(1), "domain H device 1"); launch_domain(parts[1], false);
+      check(cudaSetDevice(0), "domain H device 0"); launch_domain(parts[0], false);
+    }
+    domain_compute_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - domain_start).count();
     halo_start = std::chrono::steady_clock::now();
     exchange_plane(parts[0],parts[1],parts[0].h,parts[1].h,parts[0].h_pack,parts[1].h_pack,8,0);
     exchange_plane(parts[1],parts[0],parts[1].h,parts[0].h,parts[1].h_pack,parts[0].h_pack,1,parts[0].local_nz-1);
     halo_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - halo_start).count();
     check(cudaSetDevice(0), "reference sync H"); check(cudaDeviceSynchronize(), "reference H sync");
+  }
+
+  if (benchmark) {
+    const double dual_total_ms = domain_compute_ms + halo_ms;
+    std::printf("dual_domain_benchmark_steps=%d single_gpu_host_ms=%.3f "
+                "dual_compute_host_ms=%.3f halo_host_ms=%.3f dual_total_host_ms=%.3f "
+                "speedup=%.3f\n", steps, single_gpu_ms, domain_compute_ms, halo_ms,
+                dual_total_ms, single_gpu_ms / dual_total_ms);
+    return 0;
   }
 
   std::vector<float> ref_e(e.size()), ref_h(h.size()), got_e(e.size()), got_h(h.size());
