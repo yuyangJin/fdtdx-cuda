@@ -1367,3 +1367,15 @@ cache，插值表达式和操作数顺序保持不变。
 平面自动选择 record 路径，历史缓冲不超过 1 GiB 才启用。M 输入实测三次
 wall time 为 8.34、8.08、8.06 s，平均约 8.16 s，相对原 fast 路径约 1.22×。
 小平面仍使用原 fast 路径，避免额外历史显存。
+
+## #102 · 修复 detector-clock 对 adaptive record 的绕过
+
+`--detector-clock` 要求使用按时间步采样的原始 detector 路径。#101 的自动选择
+逻辑此前只检查 detector 面积和历史缓冲大小，在 `dt=0` 以外的时钟参数组合中
+可能把用户请求错误地切换到 adaptive record。#102 将自动切换条件收紧为
+`dt == 0`，因此显式时钟模式不会再绕过原有约束。
+
+该改动只影响模式选择，不改变任何场更新或 detector 浮点运算。octave 分区的
+A100 回归输出为 `detector_clock_guard_passed=true`。纯 CUDA runtime 检查和
+detector precision suite 也通过，未重新声明性能提升。此前 #101 的 M 规模结果
+仍保持约 1.22× 端到端加速。

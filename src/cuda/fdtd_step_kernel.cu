@@ -366,7 +366,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   // Large planes are faster when interpolation records are reduced once after
   // propagation. Keep the explicit fast path for small cases, and cap the
   // extra history at 1 GiB to avoid surprising memory use.
-  if (fast_detector && !native && plane >= 6400) {
+  if (fast_detector && !native && dt == 0 && plane >= 6400) {
     const std::uint64_t history_bytes = static_cast<std::uint64_t>(steps) *
                                         static_cast<std::uint64_t>(plane) * 2u * sizeof(float);
     if (history_bytes <= (1ull << 30)) {
