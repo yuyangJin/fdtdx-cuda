@@ -227,6 +227,21 @@ degenerate grid、sparse CPML 和 detector serial/fast/record 路径，最终输
 detector_precision_passed=true
 ```
 
+为避免逐前缀脚本重复编译造成 octave 10 分钟时限超时，#107 新增
+`tests/run_full_source_state_precision.sh`。该入口使用原始
+`fdtd_M_profile_gpu.npz`，一次性比较完整 M 网格的最终状态。A100 上执行 1,024
+步的结果为：
+
+```text
+E/H/psi_E/psi_H array_equal=True max_abs=0 max_rel=0 nonzero=0
+full_source_state_1024_passed=true
+```
+
+此前不带 `--profile` 的逐前缀命令在 128 步以后出现差异，是因为工具从序列化
+`a/b/invk` 逆推 CPML profile。该差异属于 reference 重建误差，不能作为 CUDA
+kernel 误差。使用原始 profile 后，1、2、4、8、16、32、64、128、256 步逐前缀
+结果以及一次性 1,024 步完整状态均逐字节一致。
+
 随后在同一 octave/A100 作业中运行了：
 
 ```bash
