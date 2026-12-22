@@ -133,6 +133,11 @@ kernel 级、短序列和 source/detector 测例达到逐位一致。完整 M �
 `lax.scan` 参考上仍可能出现最小非规格化数级别的差异，原因与 JAX 执行图的
 浮点舍入有关。因此不能把“所有输入完全 bitwise 对齐”写成已完成结论。
 
+在当前提交上重新运行了原始 fdtdx 参考生成器与纯 CUDA 端到端状态比较。真实 M
+输入、1,024 步、A100 结果为 E/H/psi_E/psi_H 全部 `array_equal=True`，四个数组
+的 `max_abs`、`max_rel` 和 `nonzero` 均为 0。纯 CUDA kernel 计时为 0.2966 秒，
+该结果覆盖单 GPU 生产路径，不等同于多 GPU 域分解原型的计时。
+
 Nsight Compute 硬件计数器在当前集群作业权限下返回 `ERR_NVGPUCTRPERM`。性能
 数字使用 CUDA event 和 `ptxas -v` 资源报告，不能提供受限的 cache hit 或 SM
 throughput 计数器。
