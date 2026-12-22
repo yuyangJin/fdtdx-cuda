@@ -16,8 +16,8 @@ reject s --empty --width-nm 0 100
 reject m --width-nm 0 100 --empty
 reject m --full-grid
 reject s --empty --empty
-reject xl --empty
-reject l --empty
+reject xl --empty --empty
+reject l --empty --width-nm 0 0
 for size in s m; do
   for pol in x y; do
     for steps in 1 65 1025 4097; do

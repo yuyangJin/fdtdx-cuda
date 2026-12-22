@@ -68,7 +68,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
         scalar_spectrum = true;
       } else if (option == "--full-grid" && !full_grid) {
         full_grid = true;
-      } else if (option == "--empty" && !empty && !tilt_set && !rectangle_set && !large && !xl) {
+      } else if (option == "--empty" && !empty && !tilt_set && !rectangle_set) {
         if (!spectrum) rectangle = {0.,0.};
         empty = true;
       } else if (spectrum && option == "--tilt-deg" && !empty && !tilt_set && i+1 < argc) {
@@ -610,7 +610,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   };
   if (uniform) {
     const int pol = argv[3][0] == 'y';
-    if (!spectrum) {
+    if (large) {
+      static_assert(pillar::large.nz == 2*pillar::medium.nz);
+      if (pol) bic::advance_empty<true,false,2><<<1,nz/2,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+      else bic::advance_empty<false,false,2><<<1,nz/2,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
+    } else if (!spectrum) {
       if (pol) bic::advance_empty<true,false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
       else bic::advance_empty<false,false><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
     } else if (pol) bic::advance_empty<true><<<1,nz,0,stream>>>(grid,steps,c,da,db,dsrc_e,dsrc_h,samples,line);
@@ -619,7 +623,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     bic::expand_empty<<<(n+255)/256,256,0,stream>>>(line,n,nz,pol,dE,dH,dpE,dpH);
     CUDA_OK(cudaGetLastError());
     if (!spectrum) {
-      if (small) bic::empty_pillar_phasor<true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
+      if (xl) bic::empty_pillar_phasor<true,true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
+      else if (large) bic::empty_pillar_phasor<false,true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
+      else if (small) bic::empty_pillar_phasor<true><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
       else bic::empty_pillar_phasor<false><<<1,2,0,stream>>>(samples,dphase,dphasor,steps,pol);
       CUDA_OK(cudaGetLastError());
     } else for (int base=0; base<steps; base+=tile_steps) {
@@ -878,10 +884,9 @@ static int run_pillar_response(int argc, char** argv, const char* mode) {
     const auto path = prefix+"."+pol, bare = path+".empty";
     const char* args[] = {argv[0],mode,path.c_str(),pol,"--width-nm",
                           argc == 6 ? argv[4] : nullptr,argc == 6 ? argv[5] : nullptr};
-    const bool line = !std::strcmp(mode,"--pillar-s") || !std::strcmp(mode,"--pillar-m");
-    const char* reference[] = {argv[0],mode,bare.c_str(),pol,line ? "--empty" : "--width-nm","0","0"};
+    const char* reference[] = {argv[0],mode,bare.c_str(),pol,"--empty"};
     fdtdx_cuda::PillarPhasor pillar{}, empty{};
-    if (simulate(argc+1,args,nullptr,&pillar) || simulate(line ? 5 : 7,reference,nullptr,&empty)) return 1;
+    if (simulate(argc+1,args,nullptr,&pillar) || simulate(5,reference,nullptr,&empty)) return 1;
     if (!fdtdx_cuda::pillar_response(pillar,empty,i,responses[i])) {
       std::fprintf(stderr,"invalid reference or nonfinite response for %s\n",pol);
       return 1;

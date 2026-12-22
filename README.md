@@ -565,16 +565,29 @@ done
 
 ### 单柱空基底的单列计算
 
-S 和 M 的双偏振入口默认只在空基底时使用单列传播。每层的材料与激励
-完全相同，初场为零，横向周期边界保证每列在同一步仍相同。GPU 用一个
+S、M、L 和 XL 的双偏振入口默认只在空基底时使用单列传播。每层内的材料与激励
+在横向完全相同，初场为零，横向周期边界保证每列在同一步仍相同。GPU 用一个
 线程块更新所有深度，最后再把状态展开至全部横向网格点。探测器仍按
-原版的分组和顺序计算浮点和。非空柱、L、XL 保留三维参考路径。
+原版的分组和顺序计算浮点和。非空柱保留三维路径。
+L 的 1200 层由 600 个线程分担，每个线程更新相隔 600 层的两个位置。
+XL 在 320×320 的完整探测面上复现原版的浮点累加顺序。
 
 ```bash
 source scripts/load_env.sh
 make build/fdtd_step_kernel
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --pillar-m build/bare x --empty
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_pillar_empty.sh
+```
+
+L 和 XL 可以分别核对探测器的随机输入和原版全场文件。先按上节生成参考文件。
+L 的单独检查取第 16784 步，完整 33568 步由上节的双偏振测试覆盖。
+
+```bash
+make build/large_empty_detector
+for size in l xl; do
+  FDTD_SIZE="$size" FDTD_UNIFORM=1 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c4 python tests/check_plane_detector.py
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G tests/check_large_empty.sh "$size"
+done
 ```
 
 单独计算空基底时可追加 `--full-grid` 用三维算法交叉检查。显式设置

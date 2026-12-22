@@ -6,8 +6,8 @@ source scripts/load_env.sh
 [[ $SLURM_JOB_PARTITION == octave ]]
 echo job="$SLURM_JOB_ID"
 nvidia-smi --query-gpu=name,uuid --format=csv,noheader | grep A100
-size=${1:?s or m}
-[[ $size == s || $size == m ]]
+size=${1:?s, m or xl}
+[[ $size == s || $size == m || $size == xl ]]
 old=${2:?path to baseline executable}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

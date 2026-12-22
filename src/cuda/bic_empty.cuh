@@ -5,46 +5,69 @@
 namespace bic {
 // The normally incident wave and the bare substrate are translation
 // invariant in both periodic directions. Only Ex,Hy or Ey,Hx can be driven.
-// One thread per z position, one block for the entire trajectory.
-template<bool Y, bool Spectrum = true>
+// One block spans the trajectory. L assigns two depths per thread.
+template<bool Y, bool Spectrum = true, int Positions = 1>
 __global__ void advance_empty(pillar::Grid g, int steps, float c,
                               const float* a, const float* b,
                               const float* source_e, const float* source_h,
                               float* trace, float* line) {
   constexpr int pol = Y ? 1 : 0;
-  constexpr int capacity = Spectrum ? medium.nz : pillar::medium.nz;
+  constexpr int capacity = Spectrum ? medium.nz : pillar::medium.nz*Positions;
   __shared__ float electric[capacity+1], magnetic[capacity+1];
-  const int k = threadIdx.x, nz = g.nz;
-  if (k == 0) {
+  const int nz = g.nz;
+  if (threadIdx.x == 0) {
     electric[nz] = 0;
     magnetic[0] = 0;
   }
-  float e=0, h=0, pe=0, ph=0;
-  magnetic[k+1] = 0;
   const int interface_z = Spectrum ? 3*g.nx : 2*nz/5;
-  const float scale = c*c_inv_eps_values[k < interface_z ? pillar::Rectangle::substrate : 0];
-  const float ae=a[2*nz+k], be=b[2*nz+k], ah=a[5*nz+k], bh=b[5*nz+k];
+  struct Cell {
+    float e,h,pe,ph,scale,ae,be,ah,bh;
+  };
+  Cell cells[Positions]{};
+  #pragma unroll
+  for (int i=0; i<Positions; ++i) {
+    const int k = threadIdx.x + i*blockDim.x;
+    magnetic[k+1] = 0;
+    Cell& v = cells[i];
+    v.scale = c*c_inv_eps_values[k < interface_z ? pillar::Rectangle::substrate : 0];
+    v.ae=a[2*nz+k]; v.be=b[2*nz+k]; v.ah=a[5*nz+k]; v.bh=b[5*nz+k];
+  }
   __syncthreads();
   for (int t=0; t<steps; ++t) {
-    const float dh = h - magnetic[k];
-    if (ae != 0) pe = be*pe + ae*dh;
-    e += scale*(Y ? dh+pe : 0.f-(dh+pe));
-    if (k == g.source_z) e += source_e[3*t+pol];
-    electric[k] = e;
+    #pragma unroll
+    for (int i=0; i<Positions; ++i) {
+      const int k = threadIdx.x + i*blockDim.x;
+      Cell& v = cells[i];
+      const float dh = v.h - magnetic[k];
+      if (v.ae != 0) v.pe = v.be*v.pe + v.ae*dh;
+      v.e += v.scale*(Y ? dh+v.pe : 0.f-(dh+v.pe));
+      if (k == g.source_z) v.e += source_e[3*t+pol];
+      electric[k] = v.e;
+    }
+    // Finish both halves before the magnetic stencil crosses 599/600.
     __syncthreads();
-    const float next = electric[k+1];
-    const float de = next-e;
-    if (ah != 0) ph = bh*ph + ah*de;
-    h -= c*(Y ? 0.f-(de+ph) : de+ph);
-    if (k == g.source_z) h += source_h[3*t+1-pol];
-    magnetic[k+1] = h;
-    if (k == g.monitor_z) trace[t] = (e+e+next+next)*.25f;
+    #pragma unroll
+    for (int i=0; i<Positions; ++i) {
+      const int k = threadIdx.x + i*blockDim.x;
+      Cell& v = cells[i];
+      const float next = electric[k+1];
+      const float de = next-v.e;
+      if (v.ah != 0) v.ph = v.bh*v.ph + v.ah*de;
+      v.h -= c*(Y ? 0.f-(de+v.ph) : de+v.ph);
+      if (k == g.source_z) v.h += source_h[3*t+1-pol];
+      magnetic[k+1] = v.h;
+      if (k == g.monitor_z) trace[t] = (v.e+v.e+next+next)*.25f;
+    }
     __syncthreads();
   }
-  line[k] = e;
-  line[nz+k] = h;
-  line[2*nz+k] = pe;
-  line[3*nz+k] = ph;
+  #pragma unroll
+  for (int i=0; i<Positions; ++i) {
+    const int k = threadIdx.x + i*blockDim.x;
+    line[k] = cells[i].e;
+    line[nz+k] = cells[i].h;
+    line[2*nz+k] = cells[i].pe;
+    line[3*nz+k] = cells[i].ph;
+  }
 }
 
 __global__ void expand_empty(const float* line, int n, int nz, int pol,
@@ -106,14 +129,36 @@ __global__ void accumulate_empty(const float2* samples, float* output, int count
   output[q+1] = im;
 }
 
+// Each L warp covers 200 samples, each XL warp 400. Lanes 0..7
+// (XL 0..15) have one extra input. Reproduce the same rounded sums
+// as the spatial detector even though every transverse value is equal.
+template<bool XL>
+__device__ inline float large_uniform_mean(float value) {
+  float low = 0;
+  #pragma unroll
+  for (int i=0; i<(XL ? 12 : 6); ++i) low += value;
+  float group = (low+value)+low;  // shuffle distance 16
+  if (!XL) group += low+low;      // L distance 8
+  #pragma unroll
+  for (int i=0; i<(XL ? 4 : 3); ++i) group += group;
+  float total = 0;
+  #pragma unroll
+  for (int i=0; i<(XL ? 8 : 4); ++i) total += group;
+  #pragma unroll
+  for (int i=0; i<5; ++i) total += total;
+  return total*(1.f/(XL ? 102400 : 25600));
+}
+
 // Single wavelength. Preserve spatial rounding before the chronological sum.
-template<bool Small>
+template<bool Small, bool LargePlane = false>
 __global__ void empty_pillar_phasor(const float* trace, const float* phase,
                                      float* output, int steps, int pol) {
   const int i = threadIdx.x;
   float acc = 0;
-  for (int t=0; t<steps; ++t)
-    acc += uniform_mean<Small>(trace[t]*phase[2*t+i]);
+  for (int t=0; t<steps; ++t) {
+    const float value = trace[t]*phase[2*t+i];
+    acc += LargePlane ? large_uniform_mean<Small>(value) : uniform_mean<Small>(value);
+  }
   output[2*pol+i] = acc;
 }
 } // namespace bic

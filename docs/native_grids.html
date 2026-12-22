@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–73</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–74</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <h2>完整任务 · 空基底只推进一列后的实测</h2>
 <table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
@@ -40,6 +40,24 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <path d="M0 124H60C100 124 96 104 135 104H225C264 104 260 124 300 124H360M0 144H60C100 144 96 124 135 124H225C264 124 260 144 300 144H360" fill="none" stroke="#0a7064" stroke-width="3"/>
 <text x="0" y="252">同一深度的场值不同，仍计算整个横截面</text>
 </g></svg></div><figcaption>纵截面示意。橙色为入射波，蓝色虚线为探测面。绿色波前说明横向相位差，不代表数值仿真结果。空基底使用橙色竖列计算，电场与磁场每次交替更新后同步。只要光源、材料或初始场随横向位置变化，就不能直接采用这项简化。</figcaption></figure>
+<h2>细网格里的 1200 层，怎样分给 600 个线程？</h2>
+<p>L 档沿光传播方向每 2.5 纳米取样一次。一个 GPU 线程块最多容纳 1024 个线程。把整列分成前后各 600 层，让线程 0 负责第 0 和 600 层，线程 599 负责第 599 和 1199 层。这样相邻两层就能在同一个线程块中交换数据。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 270" role="img" aria-label="沿深度方向交错排布的电场和磁场，跨越第599和600层的差分">
+<rect x="25" y="15" width="445" height="230" rx="8" fill="#edf6ff"/>
+<rect x="470" y="15" width="445" height="230" rx="8" fill="#fff2df"/>
+<path d="M470 15V245" stroke="#8b6b52" stroke-dasharray="5 5"/>
+<g fill="#18314a" text-anchor="middle" font-size="17">
+<text x="235" y="43">前半列 · 深度 0 至 599</text><text x="700" y="43">后半列 · 深度 600 至 1199</text>
+<text x="140" y="82">线程 598</text><text x="360" y="82">线程 599</text><text x="580" y="82">线程 0</text><text x="800" y="82">线程 1</text>
+<path d="M65 133H875" stroke="#67849a"/>
+<path d="M360 133L470 187 580 133" stroke="#be5c0b" stroke-width="3" fill="none"/>
+<g fill="#1264a3"><circle cx="140" cy="133" r="8"/><circle cx="360" cy="133" r="8"/><circle cx="580" cy="133" r="8"/><circle cx="800" cy="133" r="8"/>
+<text x="140" y="116">E[598]</text><text x="360" y="116">E[599]</text><text x="580" y="116">E[600]</text><text x="800" y="116">E[601]</text></g>
+<g fill="#b44f00"><path d="M241 124h18v18h-18z M461 124h18v18h-18z M681 124h18v18h-18z"/>
+<text x="250" y="165">H[598]</text><text x="470" y="165">H[599]</text><text x="690" y="165">H[600]</text></g>
+<rect x="252" y="195" width="436" height="40" rx="6" fill="white"/>
+<text x="470" y="221">更新 H[599] 需要电场差 E[600] − E[599]</text></g>
+</svg></div><figcaption>蓝点和橙方块分别表示电场和磁场的采样位置，相距半个网格。虚线只标记线程分工，光在这里不会遇到新的材料界面。每步先让所有线程写完电场，再由线程 599 读取线程 0 写入的相邻电场。磁场更新后再同步一次，下一步才能读取。</figcaption></figure>
 <h2>优化前的完整任务 · 空基底也按三维网格计算</h2>
 <table><tr><th>四次仿真与六项结果</th><th>原版 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm</td><td>35.125 秒</td><td>1.214 秒</td><td>28.93 倍</td></tr>
