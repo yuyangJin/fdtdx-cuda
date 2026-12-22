@@ -461,3 +461,33 @@ make -j2 all build/fdtd_cpp_stepper_smoke && tests/check_pure_cuda_runtime.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/check_time_region.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_time_blocks.sh
 ```
+
+作业 334077 在 octave A100 运行 tests/run_precision_suite.sh，全套用时
+5 分 45 秒，37 组场比对通过，包含随机、零场、极值、薄网格、有损和无损
+材料、CPML、光源、探测器、C++ 接口和原有 CUDA Graph 路径。
+该回归使用 #57 编译产物，执行开始时工作树尚未提交，因此脚本记录的
+HEAD 是父提交 35f734b。另用 334076 和 334078 验证新增的原生分块路径。
+
+## #58 重放含光源和探测器的时间块
+
+原生 64 层 × 24 步的 M 默认重放 699 次，余下 8 步按全局步号直接执行。
+作业 334081 对 M 两个偏振完整推进，另测 S x 偏振 32 层 × 8 步（无尾步）、
+S y 偏振 64 层 × 13 步（余 7 步）、XL x 偏振 128 层 × 24 步和 L x
+偏振前 4096 步 128 层 × 24 步。拒绝互斥选项。作业 334083 单独生成
+原始 fdtdx 0.6.2 的 M x 偏振第 49 步参考，测试 24 步块（重放两次余
+一步）和 25 步块（不足两批，直接执行）。全部比较中，完整状态和探测器
+各自逐字节相同，array_equal=True，最大绝对误差、最大相对误差及非零
+差异数均为 0。长序列测试命令见 README。短序列复现如下。
+
+```bash
+source scripts/load_env.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G -c4 tests/run_reference_interval.sh m x 0 49
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G bash -ec '
+  dir=$(mktemp -d)
+  for d in 24 25; do
+    build/fdtd_step_kernel --pillar-m "$dir/state" x --steps 49 --time-block 64 "$d" --block-graph
+    cat "$dir/state" "$dir/state.phasor" | cmp - tests/data/segment_m_49.bin
+  done
+  rm -rf "$dir"
+'
+```

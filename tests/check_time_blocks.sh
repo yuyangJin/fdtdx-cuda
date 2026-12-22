@@ -36,7 +36,7 @@ check xl y upstream_xl_y.bin --time-block 64 7
 check m y upstream_m_y.bin
 check l x segment_l_4096.bin --steps 4096 --time-block 64 24
 for mode in old new new old old new; do
-  opts=()
+  opts=(--no-block-graph)
   if [[ $mode == old ]]; then opts+=(--double-buffer); fi
   check m x upstream_m.bin "${opts[@]}"
 done

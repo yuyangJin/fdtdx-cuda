@@ -244,3 +244,17 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pill
 ```
 
 [空间分块的物理解释与实测结果](docs/native_grids.html)
+
+### 时间分块的 CUDA Graph 调度
+
+原生 M 的 64 层、24 步配置默认启用 CUDA Graph。一次捕获一批场更新、
+光源注入和探测器采样，后续批次只替换光源和相位数据。用
+`--no-block-graph` 关闭重放，保留时间分块。其他分块配置可显式加
+`--block-graph`。不足两个完整批次时直接执行。文件输入的
+`--cuda-graph` 仍只支持不含光源和探测器的传播。
+
+```bash
+source scripts/load_env.sh
+make -j2 && tests/check_pure_cuda_runtime.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_block_graph.sh
+```

@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
   const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
   const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
   int native_steps = grid.steps, width = 0, depth = 0;
-  bool in_place = small;
+  bool in_place = small, block_graph = false, graph_set = false;
   if (native) {
     bool valid = argc >= 4 && (!std::strcmp(argv[3], "x") || !std::strcmp(argv[3], "y"));
     bool buffer_set = false, steps_set = false;
@@ -40,6 +40,9 @@ int main(int argc, char** argv) {
       if ((option == "--in-place" || option == "--double-buffer") && !buffer_set) {
         in_place = option == "--in-place";
         buffer_set = true;
+      } else if ((option == "--block-graph" || option == "--no-block-graph") && !graph_set) {
+        block_graph = option == "--block-graph";
+        graph_set = true;
       } else if (option == "--steps" && !steps_set && i+1 < argc) {
         native_steps = positive(++i, grid.steps);
         steps_set = true;
@@ -50,7 +53,7 @@ int main(int argc, char** argv) {
       } else valid = false;
     }
     if (!valid || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place] [--steps N] [--time-block width depth]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     // The M working set fits L2 in 64-plane slabs. Smaller grids and
@@ -58,6 +61,12 @@ int main(int argc, char** argv) {
     if (!width && !buffer_set && !small && !large) {
       width = 64;
       depth = 24;
+    }
+    if (!graph_set && width == 64 && depth == 24 && !small && !large)
+      block_graph = true;
+    if (block_graph && !width) {
+      std::fprintf(stderr, "--block-graph requires time blocking\n");
+      return 1;
     }
     if (width) {
       in_place = true;
@@ -459,7 +468,7 @@ int main(int argc, char** argv) {
   float* expanded = nullptr;
   if (xl) CUDA_OK(alloc(&expanded, supercell::values*nf));
   cudaEvent_t ev0, ev1; CUDA_OK(cudaEventCreate(&ev0)); CUDA_OK(cudaEventCreate(&ev1)); CUDA_OK(cudaEventRecord(ev0, stream));
-  cudaGraphExec_t graph_pair_exec = nullptr, graph_tail_exec = nullptr;
+  cudaGraphExec_t graph_pair_exec = nullptr, graph_tail_exec = nullptr, batch_exec = nullptr;
   auto capture_graph = [&](int graph_steps, cudaGraphExec_t* executable) -> cudaError_t {
     cudaGraph_t graph = nullptr;
     cudaError_t err = cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
@@ -497,8 +506,7 @@ int main(int argc, char** argv) {
     auto region = [&](int lo, int hi) {
       return dim3(ny/block.y, nx, (hi-lo+width-1)/width);
     };
-    for (int base=0; base<steps; base+=depth) {
-      const int count = std::min(depth,steps-base);
+    auto enqueue_batch = [&](int base, int count) -> cudaError_t {
       for (int left=first_cut-width; left<nz; left+=width) {
         const int right = left+width;
         for (int t=0; t<count; ++t) {
@@ -508,20 +516,46 @@ int main(int argc, char** argv) {
           if (e1>e0) {
             time_block::update<true><<<region(e0,e1),block,0,stream>>>(
                 dE,dH,dpE,d_material_id,da,db,dsrc_e,step,grid,e0,e1,c);
-            CUDA_OK(cudaGetLastError());
+            if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (h1>h0) {
             time_block::update<false><<<region(h0,h1),block,0,stream>>>(
                 dH,dE,dpH,d_material_id,da,db,dsrc_h,step,grid,h0,h1,c);
-            CUDA_OK(cudaGetLastError());
+            if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (monitor_z >= e0 && monitor_z < e1) {
             measure_plane(step);
-            CUDA_OK(cudaGetLastError());
+            if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
         }
       }
+      return cudaSuccess;
+    };
+    int base = 0;
+    if (block_graph && steps >= 2*depth) {
+      cudaGraph_t graph = nullptr;
+      CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+      const auto capture_status = enqueue_batch(0,depth);
+      CUDA_OK(cudaStreamEndCapture(stream,&graph));
+      CUDA_OK(capture_status);
+      CUDA_OK(cudaGraphInstantiate(&batch_exec,graph,nullptr,nullptr,0));
+      CUDA_OK(cudaGraphDestroy(graph));
+      // Every replay reads batch-local indices. Once a batch finishes,
+      // its first slots can be replaced by the next disjoint input slice.
+      // The stream orders copies after all previous field and detector reads.
+      for (; base+depth<=steps; base+=depth) {
+        if (base) {
+          CUDA_OK(cudaMemcpyAsync(dsrc_e,dsrc_e+3*base,3*depth*nf,cudaMemcpyDeviceToDevice,stream));
+          CUDA_OK(cudaMemcpyAsync(dsrc_h,dsrc_h+3*base,3*depth*nf,cudaMemcpyDeviceToDevice,stream));
+          CUDA_OK(cudaMemcpyAsync(dphase,dphase+2*base,2*depth*nf,cudaMemcpyDeviceToDevice,stream));
+        }
+        CUDA_OK(cudaGraphLaunch(batch_exec,stream));
+      }
+      std::fprintf(stderr,"block_graph_replays=%d tail=%d\n",base/depth,steps-base);
     }
+    // No capture for short runs. A final partial batch uses the untouched tail.
+    for (; base<steps; base+=depth)
+      CUDA_OK(enqueue_batch(base,std::min(depth,steps-base)));
   } else if (cuda_graph) {
     if (steps / 2 > 0) CUDA_OK(capture_graph(2, &graph_pair_exec));
     if (steps % 2 != 0) CUDA_OK(capture_graph(1, &graph_tail_exec));
@@ -638,6 +672,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
+  if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
