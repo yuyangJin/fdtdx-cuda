@@ -98,6 +98,18 @@ component-major 数组，并使用 pack/unpack 交换 component-major halo。
 它的差异已经从较大的错误缩小到约 `1e-45` 的非规格化数，但在 64--128 步仍
 不能逐位通过，因此没有提升为生产路径。
 
+随后把两个 GPU 的计算、halo pack、peer copy 和 unpack 放入各自 stream，使用
+CUDA event 保证生产和消费顺序。异步 compact 版本的 A100 测量如下。
+
+| 步数 | 同步 compact | 异步 compact | 变化 | 精度 |
+|---:|---:|---:|---:|---|
+| 128 | 263.189 ms | 250.822 ms | 1.05 倍 | E/H bitwise passed |
+| 1,024 | 1,045.173 ms | 967.327 ms | 1.08 倍 | E/H bitwise passed |
+| 16,784 | 14,025.488 ms | 13,111.237 ms | 1.07 倍 | E/H bitwise passed |
+
+这个异步版本仍然是 source 域验证和性能原型，尚未替换当前生产 CLI。它证明
+了 source、compact block、pack/unpack 和 stream/event 依赖可以同时保持逐位一致。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
