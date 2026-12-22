@@ -1515,3 +1515,22 @@ Graph 只捕获批次内的局部时间索引，每次 replay 通过一个异步
 当前测量表明 `width=64 depth≈40` 比原先记录的 64/64 更适合作为 M 规模的
 实验参数。这个参数尚未改成隐式默认值，运行命令仍需显式写出，避免把针对单个
 输入的调参结果误用于其他网格。
+
+## #117 · generic time-block 接入 detector
+
+generic 路径现在可以在 monitor plane 所在 slab 完成 E 更新后调用已有的
+detector kernel。支持普通 phasor、`--fast-detector`、`--record-detector` 和
+`--plane-detector` 入口。含 detector 的 generic 运行关闭 temporal Graph，保证
+每个 detector record 使用正确的全局时间步。
+
+使用 M case、M source、M detector 和 `--record-detector` 做了两组对照。
+
+| 步数 | 对照内容 | 结果 |
+|---:|---|---|
+| 128 | 状态文件和 phasor 与普通路径比较 | 逐字节一致 |
+| 16,784 | phasor 与普通路径比较 | 逐字节一致 |
+
+16,784 步的一次 kernel 测量中，普通 source+detector 路径为 4.438079 s，
+generic 64/40 路径为 4.855463 s。detector 模式当前约为 0.91×，主要原因是
+关闭 Graph 后需要逐时间步提交 detector 记录 kernel。这个改动扩大了适用范围，
+暂不计入性能提升。
