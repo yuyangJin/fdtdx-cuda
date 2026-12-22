@@ -1099,3 +1099,9 @@ source、detector、退化网格、stream/graph 和 128 步 M 案例均以未修
 均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。完整 M
 案例 257 步中，serial 与 fast detector 的 E、H、psi_E、psi_H 状态和复数
 phasor 文件均 `cmp` 逐字节相同。reference 仍是未修改 fdtdx 0.6.2。
+
+## #94 · detector read-only cache 精度回归
+
+`__ldg` 只改变 detector 全局内存的缓存策略，不改变插值公式和累加顺序。
+A100 上的 detector precision suite 全部通过，随机 CPML、source 和退化网格
+结果均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。

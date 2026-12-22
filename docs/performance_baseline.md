@@ -1336,3 +1336,14 @@ serial fast-detector kernel 时间约 31.523 s，约 **4.30× kernel-only 加速
 
 257 步 source+detector 对照中，serial 和新的 fast detector 的完整状态文件与
 phasor 文件均逐字节相同。
+
+## #94 · detector 跨步读取使用 read-only cache
+
+在 #93 的并行 detector 基础上，平面场保持 z-contiguous 布局，因此 detector
+读取在 z 方向是跨步访问。对 detector 专用读取使用 CUDA `__ldg` read-only
+cache，插值表达式和操作数顺序保持不变。
+
+完整 M 输入、16,784 步、source + fast detector、octave A100 的三次 kernel
+时间为 7.192、7.188、7.175 s，平均约 7.185 s。相对 #93 的约 7.33 s，
+额外提升约 **2.0%**。这是 detector kernel-only 结果，未把初始化、回传和
+文件输出计入加速比。

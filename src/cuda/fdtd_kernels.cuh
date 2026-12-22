@@ -309,6 +309,16 @@ __device__ __forceinline__ float detector_sample(const float* field, int q, int 
           + (inside ? field[prev+stride] : 0.0f)) * 0.25f;
 }
 
+// Read-only cache variant for the strided detector plane. It preserves the
+// same expression and operand order as detector_sample.
+__device__ __forceinline__ float detector_sample_cached(const float* field, int q, int prev,
+                                                        int k, int nz, int stride = 1) {
+  const bool inside = k + 1 < nz;
+  return (__ldg(field + q) + __ldg(field + prev) +
+          (inside ? __ldg(field + q + stride) : 0.0f) +
+          (inside ? __ldg(field + prev + stride) : 0.0f)) * 0.25f;
+}
+
 __global__ void phasor_kernel(const float* E, float* phasor, const float* phase,
                               int monitor_z, int nx, int ny, int nz, int time_step) {
   if (blockIdx.x != 0 || threadIdx.x != 0) return;
@@ -385,8 +395,8 @@ __global__ void phasor_record_kernel(const float* E, float* records,
   int qim = (im * ny + j) * nz + monitor_z;
   int qjm = (i * ny + jm) * nz + monitor_z;
   size_t base = ((size_t)time_step * plane + q0) * 2;
-  records[base] = detector_sample(E, q, qim, monitor_z, nz);
-  records[base + 1] = detector_sample(E + nx*ny*nz, q, qjm, monitor_z, nz);
+  records[base] = detector_sample_cached(E, q, qim, monitor_z, nz);
+  records[base + 1] = detector_sample_cached(E + nx*ny*nz, q, qjm, monitor_z, nz);
 
 }
 
