@@ -309,3 +309,29 @@ for mode in prefix checkpoints full; do
   srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_large_planes.sh "$mode"
 done
 ```
+
+### 双倾斜介质条的材料模块
+
+[交互式几何示意和检查结果](docs/bic_material.html)。`src/cuda/bic.cuh`
+提供 `bic::make_bars` 与 `bic::build_material`，输入为角度（度）、宽度与长度
+（nm），默认 12°、140 nm、320 nm。调用方提供 CUDA 流、一份二维
+uint8 覆盖计数工作区及一份三维 uint8 材料编号数组。side=40 或 80，
+nz=27×side/4，使用现有逆介电常数表。仅验证建模，未接入完整光谱求解入口。
+
+```bash
+source scripts/load_env.sh
+make build/bic_material
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=24G -c4 python tests/check_bic_material.py
+```
+
+作业 334102，A100 PCIe 40GB，sm_80，-O3 --fmad=false，测试程序增量构建
+2.995 秒。每种网格 8 组输入，含默认、空结构、无倾角、反向倾斜、30°、
+45°、90° 与临界宽度，各测 xyz、zxy 两种布局。对照 HOLO 的 bic_fraction
+与未修改 fdtdx 0.6.2 构建的基底和吸收边界，沿用 HOLO 的逆介电常数混合式。
+32 份 float32 三维数组均逐字节一致，array_equal=True，max_abs=0，
+max_rel=0，nonzero=0。测试还检查了负宽度与不支持的网格。
+
+覆盖计数每块 128 线程，生成材料编号每块 256 线程。默认几何只测了一次，
+按 xyz 再 zxy 的顺序，CUDA event 分别为 S 1.346、0.0367 毫秒，
+M 1.044、0.108 毫秒。首次启动可能包含模块加载，未单独测回传和文件输出，
+不据此比较两种布局速度或推算完整程序加速比。

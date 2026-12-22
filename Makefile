@@ -53,3 +53,6 @@ build/stepper_isolation: tests/stepper_isolation.cpp build/libfdtd_cuda_stepper.
 
 build/pillar_material: tests/pillar_material.cu src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@
+
+build/bic_material: tests/bic_material.cu src/cuda/bic.cuh src/cuda/pillar.cuh src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
+	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@

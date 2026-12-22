@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>双介质条 · 从倾角到材料分布</title>
+<style>
+body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.7 system-ui,sans-serif}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;border-bottom:1px solid #ccdae2;padding:.55em}
+section{display:flex;flex-wrap:wrap;gap:2%}figure{flex:1 1 300px;margin:1em 0}
+svg,canvas{display:block;width:100%;aspect-ratio:1;background:#eaf5fc;outline:1px solid #84a3b9}
+canvas{image-rendering:pixelated}input{width:45%;accent-color:#08736f}figcaption{font-size:15px}
+</style>
+<h1>两根倾斜的介质条，怎样放进网格？</h1>
+<table><tr><th>本次移植的部分</th><th>核对范围</th><th>与原版的差异</th></tr>
+<tr><td>粗网格 S 的材料</td><td>40 × 40 × 270，每种布局 8 组</td><td>逐字节一致</td></tr>
+<tr><td>中网格 M 的材料</td><td>80 × 80 × 540，每种布局 8 组</td><td>逐字节一致</td></tr></table>
+<p>一个周期宽 400 nm。两根高 300 nm 的介质条放在同一块基底上，中心相距 200 nm。光从上方照射。倾角改变两根条的相对位置，进而影响光的透射。这里检查的是波传播前的材料分布，351 个波长的透射谱尚待验证。</p>
+<label>倾角 <input type="range" min="-30" max="30" value="12" id="angle"> <output id="value">12°</output></label>
+<label>网格 <select id="side"><option value="40">S · 10 nm</option><option value="80">M · 5 nm</option></select></label>
+<section>
+<figure><svg viewBox="-200 -200 400 400" role="img" aria-label="从上方观察两根长 320 纳米宽 140 纳米的镜像旋转介质条">
+<g fill="#08736f"><rect id="left" x="-170" y="-160" width="140" height="320" transform="rotate(-12 -100 0)"/><rect id="right" x="30" y="-160" width="140" height="320" transform="rotate(12 100 0)"/></g>
+<path d="M-100 -200V200M100 -200V200" stroke="#eea141" stroke-width="2" stroke-dasharray="5 5"/>
+<circle cx="-100" cy="0" r="5" fill="white"/><circle cx="100" cy="0" r="5" fill="white"/>
+</svg><figcaption>俯视图。白点为旋转中心，橙线为零倾角方向。</figcaption></figure>
+<figure><canvas id="grid" aria-label="按每格 64 个采样点估计的材料占比"></canvas><figcaption>网格示意。颜色越深，落入介质条的采样点越多。</figcaption></figure>
+</section>
+<h2>斜边穿过网格时怎样计数？</h2>
+<p>把每个小格分成 8 × 8 份。在每份的中心，分别用两根条自己的长轴和短轴来描述这个点的位置。只要它在任意一根条内或边上，就计入一次。两根条重叠时仍只计一次。</p>
+<p>每个 GPU 线程处理一个小格的 64 个点。若有 16 个点落入条内，该格的逆相对介电常数就取空气的 ¾ 加上介质条的 ¼，即 0.8125。沿高度把同一材料分布复制到介质条所在的 300 nm 范围。下方是基底，上方是空气。</p>
+<p>交互图在浏览器内按几何规则绘制。表格数据来自 A100 上的 CUDA 实测，测试包含空结构、反向倾斜、重叠和边缘采样点。<a href="../README.md">验证记录</a></p>
+<script>
+const angle=document.querySelector('#angle'),side=document.querySelector('#side'),canvas=document.querySelector('#grid');
+function draw(){
+  const a=Number(angle.value),n=Number(side.value),c=Math.cos(a*Math.PI/180),s=Math.sin(a*Math.PI/180);
+  document.querySelector('#value').textContent=a+'°';
+  document.querySelector('#left').setAttribute('transform','rotate('+(-a)+' -100 0)');
+  document.querySelector('#right').setAttribute('transform','rotate('+a+' 100 0)');
+  canvas.width=canvas.height=n;
+  const ctx=canvas.getContext('2d');
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+    let count=0;
+    for(let u=0;u<8;u++)for(let v=0;v<8;v++){
+      const x=(i+(u+.5)/8)*400/n-200,y=200-(j+(v+.5)/8)*400/n;
+      for(const sign of [1,-1]){
+        const dx=x+100*sign;
+        if(Math.abs(dx*c+y*s*sign)<=70 && Math.abs(y*c-dx*s*sign)<=160){count++;break;}
+      }
+    }
+    ctx.fillStyle='rgba(8,115,111,'+count/64+')';
+    ctx.fillRect(i,j,1,1);
+  }
+}
+angle.oninput=side.onchange=draw;draw();
+</script></html>
