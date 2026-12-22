@@ -105,11 +105,6 @@ int main(int argc, char** argv) {
   std::string input_error;
   if (native) {
     input_case.shape = {grid.nx, grid.ny, grid.nz};
-    int cells = grid.nx * grid.ny * grid.nz;
-    input_case.E.resize(3*cells);
-    input_case.H.resize(3*cells);
-    input_case.psi_E.resize(6*cells);
-    input_case.psi_H.resize(6*cells);
   } else if (!fdtdx_cuda::read_case_file(positional[0], input_case, &input_error)) {
     std::fprintf(stderr, "%s\n", input_error.c_str());
     return 1;
@@ -302,7 +297,8 @@ int main(int argc, char** argv) {
   unsigned char* d_material_id = nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
   auto alloc = [&](float** p, size_t bytes){ return cudaMalloc((void**)p, bytes); };
-  CUDA_OK(alloc(&dE, E.size()*nf)); CUDA_OK(alloc(&dH,H.size()*nf)); CUDA_OK(alloc(&dpE,pE.size()*nf)); CUDA_OK(alloc(&dpH,pH.size()*nf));
+  const size_t field_bytes = 3*nf*n;
+  CUDA_OK(alloc(&dE, field_bytes)); CUDA_OK(alloc(&dH,field_bytes)); CUDA_OK(alloc(&dpE,2*field_bytes)); CUDA_OK(alloc(&dpH,2*field_bytes));
   if (native) {
     da=db=dik=die=dim=dse=dsh=nullptr;
   } else {
@@ -311,23 +307,29 @@ int main(int argc, char** argv) {
   if (in_place) {
     dEo=dE; dHo=dH; dpEo=dpE; dpHo=dpH;
   } else {
-    CUDA_OK(alloc(&dEo,E.size()*nf)); CUDA_OK(alloc(&dHo,H.size()*nf)); CUDA_OK(alloc(&dpEo,pE.size()*nf)); CUDA_OK(alloc(&dpHo,pH.size()*nf));
+    CUDA_OK(alloc(&dEo,field_bytes)); CUDA_OK(alloc(&dHo,field_bytes)); CUDA_OK(alloc(&dpEo,2*field_bytes)); CUDA_OK(alloc(&dpHo,2*field_bytes));
   }
   std::fprintf(stderr, "state_buffers=%d state_bytes=%zu\n", in_place ? 1 : 2,
-               (E.size()+H.size()+pE.size()+pH.size())*nf*(in_place ? 1 : 2));
+               6*field_bytes*(in_place ? 1 : 2));
   auto positive_zero = [](float x) { return x == 0.0f && !std::signbit(x); };
   sparse_psi = native || (sparse_psi && z_profile &&
       std::all_of(pE.begin(), pE.end(), positive_zero) &&
       std::all_of(pH.begin(), pH.end(), positive_zero) &&
       std::all_of(b_profile.begin(), b_profile.end(), [](float x) { return std::isfinite(x) && x >= 0; }));
   if (sparse_psi && !in_place) {
-    CUDA_OK(cudaMemset(dpEo, 0, pE.size()*nf));
-    CUDA_OK(cudaMemset(dpHo, 0, pH.size()*nf));
+    CUDA_OK(cudaMemset(dpEo, 0, 2*field_bytes));
+    CUDA_OK(cudaMemset(dpHo, 0, 2*field_bytes));
   }
   std::fprintf(stderr, "psi_storage=%s\n", sparse_psi ? "sparse_updates" : "dense_updates");
   auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
-  CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH));
-  if (!native) {
+  if (native) {
+    // The incident pulse is injected during stepping. All fields start at +0.
+    CUDA_OK(cudaMemset(dE, 0, field_bytes));
+    CUDA_OK(cudaMemset(dH, 0, field_bytes));
+    CUDA_OK(cudaMemset(dpE, 0, 2*field_bytes));
+    CUDA_OK(cudaMemset(dpH, 0, 2*field_bytes));
+  } else {
+    CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH));
     CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
   }
   if (native) {
@@ -494,7 +496,6 @@ int main(int argc, char** argv) {
   }
   CUDA_OK(cudaEventRecord(ev1, stream)); CUDA_OK(cudaEventSynchronize(ev1)); float elapsed_ms=0; CUDA_OK(cudaEventElapsedTime(&elapsed_ms,ev0,ev1));
   std::fprintf(stderr, "kernel_s %.9f steps %d cells %d\n", elapsed_ms/1000.0f, steps, n);
-  CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
   if (have_detector) {
     float ph[4] = {0, 0, 0, 0};
     if (record_detector) {
@@ -529,18 +530,41 @@ int main(int argc, char** argv) {
     to.write((char*)metadata, sizeof(metadata));
     to.write((char*)trace.data(), trace.size() * nf);
   }
-  CUDA_OK(cudaMemcpy(E.data(),dE,E.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(H.data(),dH,H.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pE.data(),dpE,pE.size()*nf,cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(pH.data(),dpH,pH.size()*nf,cudaMemcpyDeviceToHost));
-  fdtdx_cuda::CaseData output_state;
-  output_state.E = std::move(E); output_state.H = std::move(H);
-  output_state.psi_E = std::move(pE); output_state.psi_H = std::move(pH);
-  std::string output_error;
-  bool written = xl ? supercell::write(positional[1], expanded, &output_error)
-                    : fdtdx_cuda::write_state_file(positional[1], h, output_state, &output_error);
+  // Stream the final state once, in the same component order as write_state.
+  // XL already has all components in the expanded device array.
+  const Header shape = xl ? Header{supercell::width, supercell::width, supercell::nz} : h;
+  std::ofstream out(positional[1], std::ios::binary);
+  out.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
+  std::vector<float> buffer(std::min<size_t>(1u << 22, 6ull*n));
+  double transfer_s = 0, write_s = 0;
+  auto emit = [&](const float* device, size_t count) -> bool {
+    using Clock = std::chrono::steady_clock;
+    for (size_t base = 0; base < count; base += buffer.size()) {
+      if (!out) return false;
+      size_t bytes = std::min(buffer.size(), count-base)*nf;
+      auto start = Clock::now();
+      auto rc = cudaMemcpy(buffer.data(), device+base, bytes, cudaMemcpyDeviceToHost);
+      if (rc != cudaSuccess) {
+        std::fprintf(stderr, "state transfer: %s\n", cudaGetErrorString(rc));
+        return false;
+      }
+      auto copied = Clock::now();
+      out.write(reinterpret_cast<const char*>(buffer.data()), bytes);
+      transfer_s += std::chrono::duration<double>(copied-start).count();
+      write_s += std::chrono::duration<double>(Clock::now()-copied).count();
+    }
+    return bool(out);
+  };
+  bool written = xl ? emit(expanded, supercell::values)
+                    : emit(dE, 3ull*n) && emit(dH, 3ull*n) &&
+                      emit(dpE, 6ull*n) && emit(dpH, 6ull*n);
+  out.close();
   if (xl) CUDA_OK(cudaFree(expanded));
-  if (!written) {
-    std::fprintf(stderr, "%s\n", output_error.c_str());
+  if (!written || !out) {
+    std::fprintf(stderr, "failed to write state %s\n", positional[1]);
     return 1;
   }
+  std::fprintf(stderr, "state_d2h_s %.9f state_write_s %.9f\n", transfer_s, write_s);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;

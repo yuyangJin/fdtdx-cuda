@@ -60,23 +60,4 @@ __global__ void expand(float* output, const float* e, const float* h,
   int local = c < 6 ? c%3 : c%6;
   output[q] = data[local*side*side*nz + offset];
 }
-
-inline bool write(const char* path, const float* expanded, std::string* error) {
-  std::ofstream out(path, std::ios::binary);
-  const Header shape{width, width, nz};
-  out.write(reinterpret_cast<const char*>(&shape), sizeof(shape));
-  std::vector<float> buffer(1<<22);
-  for (size_t base = 0; base < values; base += buffer.size()) {
-    size_t bytes = std::min(buffer.size(), values-base)*sizeof(float);
-    auto rc = cudaMemcpy(buffer.data(), expanded+base, bytes, cudaMemcpyDeviceToHost);
-    if (rc != cudaSuccess) {
-      *error = cudaGetErrorString(rc);
-      return false;
-    }
-    out.write(reinterpret_cast<const char*>(buffer.data()), bytes);
-  }
-  out.close();
-  if (!out) *error = "failed to write XL state";
-  return bool(out);
-}
 } // namespace supercell
