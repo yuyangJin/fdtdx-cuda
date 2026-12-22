@@ -1,5 +1,6 @@
 #include "fdtdx_cuda/cuda_stepper.hpp"
 #include "fdtd_kernels.cuh"
+#include "field_probe.cuh"
 
 #include <cuda_runtime.h>
 
@@ -87,6 +88,8 @@ struct CudaStepper::Impl {
   float* dsrc_h = nullptr;
   float* dphase = nullptr;
   float* dphasor = nullptr;
+  float* probe_buffer = nullptr;
+  size_t probe_capacity = 0;
   cudaStream_t stream = nullptr;
   cudaEvent_t event_start = nullptr;
   cudaEvent_t event_end = nullptr;
@@ -103,6 +106,9 @@ struct CudaStepper::Impl {
     cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo);
     cudaFree(d_material_id); cudaFree(dsrc_e); cudaFree(dsrc_h);
     cudaFree(dphase); cudaFree(dphasor);
+    cudaFree(probe_buffer);
+    probe_buffer = nullptr;
+    probe_capacity = 0;
     if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
     if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
     if (event_start != nullptr) cudaEventDestroy(event_start);
@@ -437,6 +443,39 @@ struct CudaStepper::Impl {
     return true;
   }
 
+  bool sample(const FieldProbe& region, std::vector<float>& output, std::string* error) {
+    if (!is_initialized || step_index == 0)
+      return fail(error, "sampling requires a completed step");
+    const auto size = region.extent;
+    if (region.x < 0 || region.y < 0 || region.z < 0 ||
+        size.nx <= 0 || size.ny <= 0 || size.nz <= 0 ||
+        region.x > shape.nx-size.nx || region.y > shape.ny-size.ny ||
+        region.z > shape.nz-size.nz || !region.components || region.components > 63)
+      return fail(error, "invalid detector bounds or component mask");
+    const size_t count = cell_count(size);
+    const size_t values = count*__builtin_popcount(region.components);
+    if (values > probe_capacity) {
+      if (!cuda_fail(cudaFree(probe_buffer), "release sample buffer", error)) return false;
+      probe_buffer = nullptr;
+      probe_capacity = 0;
+      if (!cuda_fail(cudaMalloc(&probe_buffer,values*sizeof(float)), "allocate samples", error))
+        return false;
+      probe_capacity = values;
+    }
+    output.resize(values);
+    const unsigned grid = (count+255)/256;
+    // After each swap dHo holds H from the preceding half-step, including
+    // the second update of a two-step graph replay.
+    if (region.exact_interpolation)
+      probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count);
+    else
+      probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count);
+    return cuda_fail(cudaGetLastError(), "launch field sampling", error) &&
+           cuda_fail(cudaMemcpyAsync(output.data(),probe_buffer,values*sizeof(float),
+                                     cudaMemcpyDeviceToHost,stream), "copy samples", error) &&
+           cuda_fail(cudaStreamSynchronize(stream), "finish sampling", error);
+  }
+
   bool copy_state(CaseData& output, std::string* error) const {
     if (!is_initialized) return fail(error, "CUDA stepper is not initialized");
     if (!cuda_fail(cudaStreamSynchronize(stream), "synchronize state copy", error)) return false;
@@ -499,6 +538,10 @@ bool CudaStepper::run(int time_step, int steps, std::string* error) {
 }
 bool CudaStepper::copy_state(CaseData& output, std::string* error) const {
   return impl_->copy_state(output, error);
+}
+bool CudaStepper::sample_fields(const FieldProbe& region, std::vector<float>& output,
+                                std::string* error) const {
+  return impl_->sample(region,output,error);
 }
 bool CudaStepper::copy_detector_phasor(std::vector<float>& output,
                                        std::string* error) const {

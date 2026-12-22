@@ -11,7 +11,7 @@ build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu include/fdtdx_cuda/bic_tran
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -Xcompiler=-ffp-contract=off -Xcompiler=-pthread $< build/fdtd_case_io.o -Iinclude -o $@
 
-build/cuda_stepper.o: src/cuda/cuda_stepper.cu src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/cuda_stepper.hpp include/fdtdx_cuda/case_io.hpp build/.cuda_arch_$(CUDA_ARCH)
+build/cuda_stepper.o: src/cuda/cuda_stepper.cu src/cuda/field_probe.cuh src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/cuda_stepper.hpp include/fdtdx_cuda/case_io.hpp build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude -dc $< -o $@
 
@@ -65,3 +65,6 @@ build/bic_detector build/large_empty_detector: build/%: tests/%.cu src/cuda/bic_
 build/bic_transmission: src/tools/bic_transmission.cpp include/fdtdx_cuda/bic_transmission.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -ffp-contract=off -Iinclude $< -o $@
+
+build/field_probe: tests/field_probe.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@

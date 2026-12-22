@@ -48,3 +48,6 @@ target_link_libraries(stepper_isolation PRIVATE fdtd_cuda_stepper)
 add_executable(bic_transmission src/tools/bic_transmission.cpp)
 target_include_directories(bic_transmission PRIVATE include)
 target_compile_options(bic_transmission PRIVATE -O3 -ffp-contract=off)
+
+add_executable(field_probe tests/field_probe.cpp)
+target_link_libraries(field_probe PRIVATE fdtd_cuda_stepper)

@@ -74,6 +74,30 @@ graph。带时间索引输入的 source/detector 会自动使用普通 stream �
 者在同一对象上混用单步 `step` 和 Graph 批次，API 会在指针轮换后自动回退
 普通 stream，避免复用旧的 Graph 指针。
 
+### 在 C++ 中采样电场和磁场
+
+完成至少一步后可以读取任意网格长方体。下面从已推进的 `solver` 读取
+z=10 平面的一块区域。六个分量按 Ex、Ey、Ez、Hx、Hy、Hz 排列，
+掩码 0x23 只保留 Ex、Ey 和 Hz。输出维序为 [分量,x,y,z]，z 连续。
+
+```cpp
+fdtdx_cuda::FieldProbe plane{0, 0, 10, {40, 40, 1}, 0x23};
+std::vector<float> samples;
+std::string error;
+if (!solver.sample_fields(plane, samples, &error)) throw std::runtime_error(error);
+```
+
+默认将前后半步的 H 取平均，再把六个分量对齐到 Ez 的网格位置。
+`plane.exact_interpolation = false` 可读取最新原始交错网格值。
+只在 x、y 方向周期延拓，z 外部补零。边界按整个仿真域计算。
+调用同步返回最近一步的局部数据，不推进时间，不自动保存历史或做体积平均。
+
+```bash
+source scripts/load_env.sh
+make build/field_probe
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_field_probe.py
+```
+
 ## 构建
 
 ```bash

@@ -21,6 +21,14 @@ struct StepperOptions {
   int threads_per_block = 128;
 };
 
+// Non-reduced field detector. Coordinates and extents are in grid cells.
+struct FieldProbe {
+  int x = 0, y = 0, z = 0;
+  GridShape extent{};
+  unsigned components = 0x3f;  // bits 0..5 select Ex, Ey, Ez, Hx, Hy, Hz
+  bool exact_interpolation = true;
+};
+
 // A pure C++/CUDA time-stepper.  Python and JAX are not part of this API or
 // its runtime dependencies.  CaseData owns the host-side initial state and
 // coefficient arrays.  Device allocations live in the opaque implementation
@@ -53,6 +61,11 @@ class CudaStepper {
   // Copy the current device state back to host memory.  Coefficients are
   // retained in the returned CaseData for convenient round trips.
   bool copy_state(CaseData& output, std::string* error = nullptr) const;
+
+  // Sample the last completed step, in [selected component,x,y,z] order.
+  // Exact mode aligns H in time and interpolates all components to Ez.
+  bool sample_fields(const FieldProbe& probe, std::vector<float>& output,
+                     std::string* error = nullptr) const;
 
   // Return the four detector accumulators in the order Re(Ex), Im(Ex),
   // Re(Ey), Im(Ey).  This is valid after detector-backed steps.
