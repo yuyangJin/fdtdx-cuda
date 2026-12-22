@@ -105,3 +105,7 @@ build/dual_domain_case_source_precision: tests/dual_domain_case_source_precision
 build/dual_domain_case_source_interleaved_precision: tests/dual_domain_case_source_interleaved_precision.cu src/cuda/domain_decomp.cuh src/cuda/fdtd_kernels.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -Isrc/cuda -Iinclude $< build/fdtd_case_io.o -o $@
+
+build/fdtd_multi_gpu: src/tools/fdtd_multi_gpu.cu src/cuda/domain_decomp.cuh src/cuda/fdtd_kernels.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+	@mkdir -p build
+	$(NVCC) $(NVCCFLAGS) -std=c++17 -Isrc/cuda -Iinclude $< build/fdtd_case_io.o -o $@

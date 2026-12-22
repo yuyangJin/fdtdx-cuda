@@ -1,0 +1,250 @@
+#include "domain_decomp.cuh"
+#include "fdtdx_cuda/case_io.hpp"
+
+#include <cuda_runtime.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+constexpr float kC = 0.99f / 1.7320508075688772f;
+
+void check(cudaError_t e, const char* what) {
+  if (e != cudaSuccess) {
+    std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+    std::exit(2);
+  }
+}
+
+struct Part {
+  int device = -1, offset = 0, owned = 0, local_nz = 0, plane = 0;
+  float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
+  float *a = nullptr, *b = nullptr, *src_e = nullptr, *src_h = nullptr;
+  unsigned char* material = nullptr;
+  cudaStream_t stream = nullptr;
+  cudaEvent_t ready = nullptr;
+};
+
+std::vector<float> local_field(const std::vector<float>& full, int plane, int nz,
+                               int offset, int owned) {
+  const int local_nz = owned + 2;
+  std::vector<float> out(3 * plane * local_nz, 0.0f);
+  for (int lk = 0; lk < local_nz; ++lk)
+    for (int p = 0; p < plane; ++p)
+      for (int comp = 0; comp < 3; ++comp) {
+        const int gk = offset + lk - 1;
+        if (gk >= 0 && gk < nz)
+          out[3 * (lk * plane + p) + comp] = full[(comp * plane + p) * nz + gk];
+      }
+  return out;
+}
+
+std::vector<float> local_psi(const std::vector<float>& full, int plane, int nz,
+                             int offset, int owned) {
+  const int local_nz = owned + 2;
+  std::vector<float> out(6 * plane * local_nz, 0.0f);
+  for (int lk = 0; lk < local_nz; ++lk)
+    for (int p = 0; p < plane; ++p)
+      for (int comp = 0; comp < 6; ++comp) {
+        const int gk = offset + lk - 1;
+        if (gk >= 0 && gk < nz)
+          out[6 * (lk * plane + p) + comp] = full[(comp * plane + p) * nz + gk];
+      }
+  return out;
+}
+
+std::vector<float> local_profile(const std::vector<float>& full, int plane, int nz,
+                                 int offset, int owned) {
+  const int local_nz = owned + 2;
+  std::vector<float> out(6 * local_nz);
+  for (int comp = 0; comp < 6; ++comp)
+    for (int lk = 0; lk < local_nz; ++lk) {
+      const int gk = offset + lk - 1;
+      const int ck = gk < 0 ? 0 : (gk >= nz ? nz - 1 : gk);
+      out[comp * local_nz + lk] = full[comp * plane * nz + ck];
+    }
+  return out;
+}
+
+std::vector<unsigned char> local_material(const std::vector<unsigned char>& full,
+                                          int plane, int nz, int offset, int owned) {
+  const int local_nz = owned + 2;
+  std::vector<unsigned char> out(plane * local_nz);
+  for (int lk = 0; lk < local_nz; ++lk)
+    for (int p = 0; p < plane; ++p) {
+      const int gk = offset + lk - 1;
+      const int ck = gk < 0 ? 0 : (gk >= nz ? nz - 1 : gk);
+      out[lk * plane + p] = full[p * nz + ck];
+    }
+  return out;
+}
+
+void allocate_part(Part& part, int device, int offset, int owned,
+                   const fdtdx_cuda::CaseData& state,
+                   const std::vector<unsigned char>& material,
+                   const std::vector<float>& materials,
+                   const std::vector<float>& source_e,
+                   const std::vector<float>& source_h, int source_bytes) {
+  const int nx = state.shape.nx, ny = state.shape.ny, nz = state.shape.nz;
+  const int plane = nx * ny;
+  part.device = device; part.offset = offset; part.owned = owned;
+  part.local_nz = owned + 2; part.plane = plane;
+  const auto e = local_field(state.E, plane, nz, offset, owned);
+  const auto h = local_field(state.H, plane, nz, offset, owned);
+  const auto pe = local_psi(state.psi_E, plane, nz, offset, owned);
+  const auto ph = local_psi(state.psi_H, plane, nz, offset, owned);
+  const auto a = local_profile(state.a, plane, nz, offset, owned);
+  const auto b = local_profile(state.b, plane, nz, offset, owned);
+  const auto ids = local_material(material, plane, nz, offset, owned);
+  check(cudaSetDevice(device), "set part device");
+  check(cudaStreamCreateWithFlags(&part.stream, cudaStreamNonBlocking), "create stream");
+  check(cudaEventCreateWithFlags(&part.ready, cudaEventDisableTiming), "create event");
+  float table[256] = {};
+  for (size_t i = 0; i < materials.size(); ++i) table[i] = materials[i];
+  check(cudaMemcpyToSymbol(c_inv_eps_values, table, sizeof(table)), "copy material table");
+  check(cudaMalloc(&part.e, e.size()*sizeof(float)), "alloc E");
+  check(cudaMalloc(&part.h, h.size()*sizeof(float)), "alloc H");
+  check(cudaMalloc(&part.pe, pe.size()*sizeof(float)), "alloc psi E");
+  check(cudaMalloc(&part.ph, ph.size()*sizeof(float)), "alloc psi H");
+  check(cudaMalloc(&part.a, a.size()*sizeof(float)), "alloc a");
+  check(cudaMalloc(&part.b, b.size()*sizeof(float)), "alloc b");
+  check(cudaMalloc(&part.material, ids.size()), "alloc material");
+  check(cudaMemcpy(part.e,e.data(),e.size()*sizeof(float),cudaMemcpyHostToDevice), "copy E");
+  check(cudaMemcpy(part.h,h.data(),h.size()*sizeof(float),cudaMemcpyHostToDevice), "copy H");
+  check(cudaMemcpy(part.pe,pe.data(),pe.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi E");
+  check(cudaMemcpy(part.ph,ph.data(),ph.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi H");
+  check(cudaMemcpy(part.a,a.data(),a.size()*sizeof(float),cudaMemcpyHostToDevice), "copy a");
+  check(cudaMemcpy(part.b,b.data(),b.size()*sizeof(float),cudaMemcpyHostToDevice), "copy b");
+  check(cudaMemcpy(part.material,ids.data(),ids.size(),cudaMemcpyHostToDevice), "copy material");
+  if (source_bytes > 0) {
+    check(cudaMalloc(&part.src_e,source_bytes), "alloc source E");
+    check(cudaMalloc(&part.src_h,source_bytes), "alloc source H");
+    check(cudaMemcpy(part.src_e,source_e.data(),source_bytes,cudaMemcpyHostToDevice), "copy source E");
+    check(cudaMemcpy(part.src_h,source_h.data(),source_bytes,cudaMemcpyHostToDevice), "copy source H");
+  }
+}
+
+void launch(Part& p, bool electric, int source_z, int source_step,
+            int nx, int ny, int nz, int source_plane) {
+  check(cudaSetDevice(p.device), "set launch device");
+  const int blocks = (p.plane * p.owned + 127) / 128;
+  if (electric)
+    domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
+        p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
+        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  else
+    domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
+        p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
+        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  check(cudaGetLastError(), "launch field kernel");
+  check(cudaEventRecord(p.ready,p.stream), "record field event");
+}
+
+void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
+                 int nx, int ny, int nz, int source_plane) {
+  std::thread ta([&] { launch(a,electric,source_z,source_step,nx,ny,nz,source_plane); });
+  std::thread tb([&] { launch(b,electric,source_z,source_step,nx,ny,nz,source_plane); });
+  ta.join(); tb.join();
+}
+
+void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
+                    int from_k, int to_k) {
+  check(cudaSetDevice(to.device), "set halo destination");
+  check(cudaStreamWaitEvent(to.stream,from.ready,0), "wait field event");
+  const size_t offset_from = static_cast<size_t>(3 * from_k * from.plane);
+  const size_t offset_to = static_cast<size_t>(3 * to_k * to.plane);
+  check(cudaMemcpyPeerAsync(to_field+offset_to,to.device,from_field+offset_from,
+                            from.device,static_cast<size_t>(3*from.plane)*sizeof(float),to.stream),
+        "copy halo");
+}
+
+void synchronize(Part& a, Part& b) {
+  check(cudaSetDevice(a.device), "sync GPU0"); check(cudaStreamSynchronize(a.stream), "sync stream 0");
+  check(cudaSetDevice(b.device), "sync GPU1"); check(cudaStreamSynchronize(b.stream), "sync stream 1");
+}
+
+void gather(const Part& p, const float* field, int nz, std::vector<float>& out) {
+  check(cudaSetDevice(p.device), "set gather device");
+  std::vector<float> local(3*p.plane*p.local_nz);
+  check(cudaMemcpy(local.data(),field,local.size()*sizeof(float),cudaMemcpyDeviceToHost), "read field");
+  for (int lk=1; lk<=p.owned; ++lk) {
+    const int gk=p.offset+lk-1;
+    for (int pp=0; pp<p.plane; ++pp)
+      for (int comp=0; comp<3; ++comp)
+        out[(comp*p.plane+pp)*nz+gk]=local[3*(lk*p.plane+pp)+comp];
+  }
+}
+
+void destroy(Part& p) {
+  check(cudaSetDevice(p.device), "set destroy device");
+  cudaFree(p.e); cudaFree(p.h); cudaFree(p.pe); cudaFree(p.ph);
+  cudaFree(p.a); cudaFree(p.b); cudaFree(p.material); cudaFree(p.src_e); cudaFree(p.src_h);
+  cudaEventDestroy(p.ready); cudaStreamDestroy(p.stream);
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 4 || argc > 5) {
+    std::fprintf(stderr, "usage: %s case.bin output_state.bin steps [source.bin]\n", argv[0]);
+    return 1;
+  }
+  const std::string case_path=argv[1], output_path=argv[2];
+  const int steps=std::atoi(argv[3]);
+  if (steps <= 0) return 1;
+  const std::string source_path=argc==5?argv[4]:std::string();
+  fdtdx_cuda::CaseData state; std::string error;
+  if (!fdtdx_cuda::read_case_file(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
+  fdtdx_cuda::SourceData source;
+  const bool has_source=!source_path.empty();
+  if (has_source && (!fdtdx_cuda::read_source_file(source_path,source,&error) ||
+      source.shape.nx!=state.shape.nx || source.shape.ny!=state.shape.ny ||
+      source.shape.nz!=state.shape.nz || steps>source.steps)) {
+    std::fprintf(stderr,"read source failed: %s\n",error.c_str()); return 1;
+  }
+  const int nx=state.shape.nx,ny=state.shape.ny,nz=state.shape.nz,plane=nx*ny,n=plane*nz;
+  std::unordered_map<unsigned,int> material_map; std::vector<float> materials; std::vector<unsigned char> material(n);
+  for(int q=0;q<n;++q){
+    unsigned bits; std::memcpy(&bits,&state.inv_eps[q],sizeof(bits));
+    auto it=material_map.find(bits);
+    if(it==material_map.end()){int id=static_cast<int>(materials.size()); if(id>=256)return 1; material_map.emplace(bits,id); materials.push_back(state.inv_eps[q]); material[q]=static_cast<unsigned char>(id);}
+    else material[q]=static_cast<unsigned char>(it->second);
+    if(state.inv_eps[n+q]!=state.inv_eps[q] || state.inv_eps[2*n+q]!=state.inv_eps[q]){std::fprintf(stderr,"case is not isotropic\n");return 1;}
+  }
+  for(int comp=0;comp<6;++comp) for(int k=0;k<nz;++k){
+    const float av=state.a[comp*n+k], bv=state.b[comp*n+k];
+    for(int p=0;p<plane;++p) if(state.a[comp*n+p*nz+k]!=av || state.b[comp*n+p*nz+k]!=bv){std::fprintf(stderr,"profile is not z separable\n");return 1;}
+  }
+  int device_count=0; check(cudaGetDeviceCount(&device_count),"get device count"); if(device_count<2){std::fprintf(stderr,"requires two GPUs\n");return 3;}
+  const int source_z=has_source?source.source_z:-1;
+  const int source_bytes=has_source?steps*3*plane*sizeof(float):0;
+  std::vector<float> src_e,src_h;
+  if(has_source){src_e.assign(source.source_e.begin(),source.source_e.begin()+steps*3*plane);src_h.assign(source.source_h.begin(),source.source_h.begin()+steps*3*plane);}
+  const int split=nz/2; Part parts[2];
+  allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes);
+  allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes);
+  check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
+  check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
+  for(int step=0;step<steps;++step){
+    launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+    exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+    exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+    synchronize(parts[0],parts[1]);
+    launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+    exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+    exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+    synchronize(parts[0],parts[1]);
+  }
+  fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
+  gather(parts[0],parts[0].e,nz,output.E); gather(parts[1],parts[1].e,nz,output.E);
+  gather(parts[0],parts[0].h,nz,output.H); gather(parts[1],parts[1].h,nz,output.H);
+  auto gather_psi=[&](const Part& p,const float* field,std::vector<float>& out){check(cudaSetDevice(p.device),"set psi gather device");std::vector<float> local(6*p.plane*p.local_nz);check(cudaMemcpy(local.data(),field,local.size()*sizeof(float),cudaMemcpyDeviceToHost),"read psi");for(int lk=1;lk<=p.owned;++lk){int gk=p.offset+lk-1;for(int pp=0;pp<p.plane;++pp)for(int comp=0;comp<6;++comp)out[(comp*p.plane+pp)*nz+gk]=local[6*(lk*p.plane+pp)+comp];}};
+  gather_psi(parts[0],parts[0].pe,output.psi_E); gather_psi(parts[1],parts[1].pe,output.psi_E); gather_psi(parts[0],parts[0].ph,output.psi_H); gather_psi(parts[1],parts[1].ph,output.psi_H);
+  if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s\n",steps,nx,ny,nz,has_source?"true":"false");
+  destroy(parts[0]); destroy(parts[1]); return 0;
+}
