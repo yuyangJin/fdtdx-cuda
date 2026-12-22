@@ -63,6 +63,11 @@ class CudaStepper {
   bool initialize_plane_detector(const SourceData* source, const DetectorSpec& detector,
                                  float dt, float omega, std::string* error = nullptr);
 
+  // Record multiple pulse frequencies in the supplied order, in one run.
+  bool initialize_spectrum(const SourceData* source, const DetectorSpec& detector,
+                           float dt, const std::vector<float>& omega,
+                           std::string* error = nullptr);
+
   // Advance exactly one E/H pair.  time_step is the zero-based source and
   // detector sample index and must be monotonic for a given run.
   bool step(int time_step, std::string* error = nullptr);
@@ -85,7 +90,7 @@ class CudaStepper {
   bool run_sampled(const FieldProbe& probe, const std::vector<int>& completed_steps,
                    std::vector<float>& output, std::string* error = nullptr);
 
-  // Return the four detector accumulators in the order Re(Ex), Im(Ex),
+  // Return four floats per frequency in the order Re(Ex), Im(Ex),
   // Re(Ey), Im(Ey).  This is valid after detector-backed steps.
   bool copy_detector_phasor(std::vector<float>& output,
                             std::string* error = nullptr) const;

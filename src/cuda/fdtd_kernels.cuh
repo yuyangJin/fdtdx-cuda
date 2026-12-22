@@ -408,9 +408,17 @@ __device__ inline float2 sum_complex_warp(float2 x) {
 
 // 160 x 160 plane: upstream reduces 128 consecutive groups of 200 points.
 // Each warp handles four groups spaced 32 apart, in the second-stage order.
-template<bool Planes>
+template<bool Planes, bool Spectrum = false>
 __global__ void large_plane_phasor(const float* E, float* ph, const float* phase,
-                                   int z, int nz, int t) {
+                                   int z, int nz, int t, const float* omega = nullptr) {
+  float pc, ps;
+  if (Spectrum) {
+    sincosf(phase[t]*omega[blockIdx.y], &ps, &pc);
+    ph += 4*blockIdx.y;
+  } else {
+    pc = phase[2*t];
+    ps = phase[2*t+1];
+  }
   constexpr int side = 160, area = side * side;
   const int component = blockIdx.x, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const float* field = E + component * area * nz;
@@ -423,8 +431,8 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
       int prev = component ? i*side + prev_periodic(j, side) : prev_periodic(i, side)*side + j;
       float v = Planes ? detector_sample(field, z*area+p, z*area+prev, z, nz, area)
                        : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
-      acc.x += v * phase[2*t];
-      acc.y += v * phase[2*t+1];
+      acc.x += v * pc;
+      acc.y += v * ps;
     }
     acc = sum_complex_warp(acc);
     total.x += acc.x;

@@ -74,3 +74,6 @@ build/benchmark_probe_history: tests/benchmark_probe_history.cpp build/libfdtd_c
 
 build/stepper_plane: tests/stepper_plane.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
 	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@
+
+build/benchmark_spectrum: tests/benchmark_spectrum.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
+	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@

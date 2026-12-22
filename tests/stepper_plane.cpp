@@ -6,7 +6,7 @@
 using namespace fdtdx_cuda;
 
 int main(int argc, char** argv) {
-  if (argc != 7) return 2;
+  if (argc < 7) return 2;
   CaseData data;
   SourceData src;
   std::string error;
@@ -17,11 +17,19 @@ int main(int argc, char** argv) {
   const auto shape = data.shape;
   const int z = std::stoi(argv[4]);
   const float dt = std::stof(argv[5]), omega = std::stof(argv[6]);
+  std::vector<float> frequencies;
+  for (int i=6; i<argc; ++i) frequencies.push_back(std::stof(argv[i]));
   CudaStepper solver(std::move(data));
   DetectorSpec spec{shape,src.steps,z};
   if (solver.initialize_plane_detector(nullptr,spec,0,omega) ||
       solver.initialize_plane_detector(nullptr,spec,dt,-1) || solver.initialized()) return 1;
-  if (!solver.initialize_plane_detector(&src,spec,dt,omega,&error)) {
+  if (solver.initialize_spectrum(nullptr,spec,dt,{}) ||
+      solver.initialize_spectrum(nullptr,spec,dt,{omega,-1}) ||
+      solver.initialize_spectrum(nullptr,spec,dt,std::vector<float>(65536,omega))) return 1;
+  const bool ok = frequencies.size()==1
+      ? solver.initialize_plane_detector(&src,spec,dt,omega,&error)
+      : solver.initialize_spectrum(&src,spec,dt,frequencies,&error);
+  if (!ok) {
     std::cerr << error << '\n';
     return 1;
   }
@@ -35,8 +43,12 @@ int main(int argc, char** argv) {
       std::cerr << error << '\n';
       return 1;
     }
+    if (phasor.size()!=4*frequencies.size()) return 1;
     out.write(reinterpret_cast<const char*>(phasor.data()),phasor.size()*sizeof(float));
   }
   out.close();
-  return !out || solver.step(src.steps);
+  if (!out || solver.step(src.steps)) return 1;
+  if (!solver.initialize_plane_detector(nullptr,spec,dt,omega,&error) ||
+      !solver.copy_detector_phasor(phasor,&error) || phasor != std::vector<float>(4,0.f)) return 1;
+  return 0;
 }

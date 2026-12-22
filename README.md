@@ -173,11 +173,31 @@ if (!solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error
 没有光源时传入 `nullptr`。可用 `run_sampled` 同时记录其他探测值。
 输出依次为 Ex 实部、Ex 虚部、Ey 实部、Ey 虚部。原有 `initialize`
 仍接受自定义相位表并采用串行求和，两条路径浮点顺序不同。此接口暂不
-支持任意大小截面、连续波缩放及多频率。验证命令如下。
+支持任意大小截面及连续波缩放。
+
+### 同时测量多个频率
+
+使用 `initialize_spectrum` 传入 1 到 65535 个正角频率（rad/s），保持输入
+顺序，允许重复。每一步只推进一次电磁场。每个频率独立累加 Ex、Ey 的
+复数值，四个 float 连续存放。无需分配时间步数乘以频率数的相位表。
+
+```cpp
+std::vector<float> frequencies;
+for (int i=0; i<=350; ++i) {
+  double wavelength = (615.0 + 0.1*i)*1.e-9;
+  frequencies.push_back(6.283185307179586f*float(299792458./wavelength));
+}
+if (!solver.initialize_spectrum(&source, spec, dt, frequencies, &error) ||
+    !solver.run(0, steps, &error) ||
+    !solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error);
+```
+
+复现实验使用以下命令。
 
 ```bash
 source scripts/load_env.sh
-make build/stepper_plane
+make build/stepper_plane build/benchmark_spectrum
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_stepper_plane.py
 ```
 
