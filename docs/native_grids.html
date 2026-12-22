@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–77</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–81</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <h2>总览 · 同一个任务值得用两张 A100 吗？（#76）</h2>
 <table><tr><th>双偏振完整任务</th><th>原版单卡</th><th>CUDA 单卡</th><th>CUDA 双卡</th><th>建议</th></tr>
@@ -84,6 +84,26 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <path d="M0 124H60C100 124 96 104 135 104H225C264 104 260 124 300 124H360M0 144H60C100 144 96 124 135 124H225C264 124 260 144 300 144H360" fill="none" stroke="#0a7064" stroke-width="3"/>
 <text x="0" y="252">同一深度的场值不同，仍计算整个横截面</text>
 </g></svg></div><figcaption>纵截面示意。橙色为入射波，蓝色虚线为探测面。绿色波前说明横向相位差，不代表数值仿真结果。空基底使用橙色竖列计算，电场与磁场每次交替更新后同步。只要光源、材料或初始场随横向位置变化，就不能直接采用这项简化。</figcaption></figure>
+<h2>怎样判断光把能量带向哪里？</h2>
+<p>能量密度表示某一位置存了多少电磁能，能流表示能量正在朝哪里传递。要计算能流，必须把原本错开半格、半个时间步的电场和磁场对齐。下图取 x 方向电场和 y 方向磁场，展示一个探测位置的计算。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 340" role="img" aria-label="在 xz 截面将四个电场点和两个磁场点对齐，时间轴上对两个半步的磁场取平均">
+<rect x="12" y="12" width="436" height="314" fill="#edf5fa" rx="10"/>
+<rect x="462" y="12" width="466" height="314" fill="#fff6e8" rx="10"/>
+<g text-anchor="middle"><text x="230" y="45">空间 · xz 截面</text>
+<path d="M104 86H356V246H104Z M104 166H356 M230 86V246" fill="none" stroke="#7894a5" stroke-width="2"/>
+<g fill="#1264a3"><circle cx="104" cy="86" r="9"/><circle cx="104" cy="246" r="9"/><circle cx="356" cy="86" r="9"/><circle cx="356" cy="246" r="9"/>
+<text x="230" y="77">四个 Ex 取平均</text></g>
+<g fill="#c95810"><rect x="95" y="157" width="18" height="18"/><rect x="347" y="157" width="18" height="18"/><text x="230" y="210">两个 Hy 取平均</text></g>
+<path d="M230 154l12 12-12 12-12-12Z" fill="#006a63"/><text x="230" y="293">绿色菱形是 Ez 所在的探测位置</text>
+<text x="695" y="45">时间 · 磁场比电场错开半步</text>
+<path d="M498 138H892 M695 80V219" stroke="#7894a5" stroke-width="2"/>
+<path d="M539 105L695 138 851 171" stroke="#c95810" stroke-width="3" fill="none"/>
+<g fill="#c95810"><rect x="530" y="96" width="18" height="18"/><rect x="842" y="162" width="18" height="18"/></g>
+<text x="539" y="80">前半步 H</text><text x="851" y="207">后半步 H</text>
+<circle cx="695" cy="138" r="9" fill="#006a63"/><text x="695" y="244">在 E 的时刻取两个 H 的平均值</text>
+<text x="695" y="294">沿 z 的能流为 Ex × Hy − Ey × Hx</text></g></svg></div>
+<figcaption>实际先在时间上对齐磁场，再做空间插值。这个示例画出计算 z 向能流的第一项。第二项使用 y 方向电场和 x 方向磁场。图中位置和幅度为示意。新接口直接从 GPU 读取指定区域，不必保存全部仿真状态。</figcaption></figure>
+<p>在 A100 上读取 40×40 顶面所有位置的能量密度和三个能流分量，100 次平均约 31 微秒。此处仅计探测、回传和同步。对照原版的五个网格共 240 组检查均逐字节一致，包括场分量、能量和能流。</p>
 <h2>细网格里的 1200 层，怎样分给 600 个线程？</h2>
 <p>L 档沿光传播方向每 2.5 纳米取样一次。一个 GPU 线程块最多容纳 1024 个线程。把整列分成前后各 600 层，让线程 0 负责第 0 和 600 层，线程 599 负责第 599 和 1199 层。这样相邻两层就能在同一个线程块中交换数据。</p>
 <figure><div class="scroll"><svg viewBox="0 0 940 270" role="img" aria-label="沿深度方向交错排布的电场和磁场，跨越第599和600层的差分">

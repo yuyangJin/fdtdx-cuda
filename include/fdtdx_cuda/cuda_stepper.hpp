@@ -27,6 +27,11 @@ struct FieldProbe {
   GridShape extent{};
   unsigned components = 0x3f;  // bits 0..5 select Ex, Ey, Ez, Hx, Hy, Hz
   bool exact_interpolation = true;
+  bool reverse_flux = false;  // "-" direction in the flux detector
+  static constexpr unsigned energy = 1u<<6;
+  static constexpr unsigned flux_x = 1u<<7;
+  static constexpr unsigned flux_y = 1u<<8;
+  static constexpr unsigned flux_z = 1u<<9;
 };
 
 // A pure C++/CUDA time-stepper.  Python and JAX are not part of this API or

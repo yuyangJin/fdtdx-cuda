@@ -8,6 +8,7 @@ import tempfile
 from original_m import jax, jnp, np, root
 from fdtdx.config import SimulationConfig
 from fdtdx.core.misc import pad_fields
+from fdtdx.core.physics.metrics import compute_energy, compute_poynting_flux
 from fdtdx.core.physics.curl import curl_E, curl_H, interpolate_fields
 
 
@@ -18,6 +19,12 @@ def pad(f):
 @jax.jit
 def align(e, h, prev):
     return interpolate_fields(pad(e), pad((prev+h)/2))
+
+
+@jax.jit
+def metrics(fields, ie, im):
+    e, h = fields[:3], fields[3:]
+    return jnp.concatenate((compute_energy(e,h,ie,im)[None],compute_poynting_flux(e,h)))
 
 
 def snapshots(data):
@@ -53,13 +60,23 @@ def check(shape, dense, tmp):
         subprocess.run([root/"build/field_probe",binary,tmp/"out",mode],check=True)
         with (tmp/"out").open("rb") as f:
             for end, aligned, raw in refs:
+                values = np.asarray(metrics(aligned,data[36:39],data[39:42]))
+                raw_values = np.asarray(metrics(raw,data[36:39],data[39:42]))
+                eager = np.asarray(compute_energy(jnp.asarray(aligned[:3]),jnp.asarray(aligned[3:]),
+                                                  jnp.asarray(data[36:39]),jnp.asarray(data[39:42])))
+                assert eager.tobytes() == values[0].tobytes(), "device energy differs between eager and JIT"
+                mixed = np.array([raw[0,-1,-1,0], *raw_values[[0,2],-1,-1,0]])
                 for name, ref in (("top",aligned[[0,1,5],:,:,-1:]), ("all",aligned),
-                                  ("point",aligned[[2,3,4],-1,-1,0]), ("raw",raw)):
+                                  ("point",aligned[[2,3,4],-1,-1,0]), ("raw",raw),
+                                  ("metrics",values), ("negative_z",-values[3:,:,:, -1:]),
+                                  ("mixed",mixed), ("eager",eager)):
                     actual = np.fromfile(f,np.float32,ref.size).reshape(ref.shape)
                     diff = np.abs(actual-ref)
                     print(shape,mode,end,name,"array_equal",np.array_equal(ref,actual),
                           "max_abs",diff.max(),"max_rel",(diff/(np.abs(ref)+1.e-30)).max(),
                           "nonzero",np.count_nonzero(diff),flush=True)
+                    if name == "metrics" and ref.tobytes() != actual.tobytes():
+                        print("component mismatches", (ref!=actual).reshape(4,-1).sum(axis=1))
                     assert ref.tobytes() == actual.tobytes()
             assert not f.read(1)
 

@@ -98,6 +98,24 @@ make build/field_probe
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_field_probe.py
 ```
 
+### 局部能量和能流
+
+`FieldProbe` 还可在同一次 GPU 采样中计算能量密度和坡印廷矢量。
+按掩码从低到高依次输出 Ex、Ey、Ez、Hx、Hy、Hz、能量密度、Sx、Sy、Sz，
+未选的分量跳过。默认仍只输出六个场分量。
+
+```cpp
+using Probe = fdtdx_cuda::FieldProbe;
+plane.components = Probe::energy | Probe::flux_z;
+plane.reverse_flux = true;  // 取朝 -z 的通量
+if (!solver.sample_fields(plane, samples, &error)) throw std::runtime_error(error);
+```
+
+能量密度按原版的归一化单位计算。能流为同一位置、同一时刻的电场与磁场叉积，
+`reverse_flux` 仅反转所选能流分量。支持实数 float32、电磁材料各向同性
+或逐轴对角系数。输出为逐点数据，没有对探测面求和。原版对照使用 A100 上的
+设备数组。详细结果见 [精度记录](docs/precision_results.md)。
+
 ## 构建
 
 ```bash

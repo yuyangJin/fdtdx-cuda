@@ -450,7 +450,7 @@ struct CudaStepper::Impl {
     if (region.x < 0 || region.y < 0 || region.z < 0 ||
         size.nx <= 0 || size.ny <= 0 || size.nz <= 0 ||
         region.x > shape.nx-size.nx || region.y > shape.ny-size.ny ||
-        region.z > shape.nz-size.nz || !region.components || region.components > 63)
+        region.z > shape.nz-size.nz || !region.components || region.components > 1023)
       return fail(error, "invalid detector bounds or component mask");
     const size_t count = cell_count(size);
     const size_t values = count*__builtin_popcount(region.components);
@@ -466,10 +466,11 @@ struct CudaStepper::Impl {
     const unsigned grid = (count+255)/256;
     // After each swap dHo holds H from the preceding half-step, including
     // the second update of a two-step graph replay.
+    const probe::Materials materials{die,dim,d_material_id};
     if (region.exact_interpolation)
-      probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count);
+      probe::gather<true><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
     else
-      probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count);
+      probe::gather<false><<<grid,256,0,stream>>>(dE,dH,dHo,shape,n,region,probe_buffer,count,materials);
     return cuda_fail(cudaGetLastError(), "launch field sampling", error) &&
            cuda_fail(cudaMemcpyAsync(output.data(),probe_buffer,values*sizeof(float),
                                      cudaMemcpyDeviceToHost,stream), "copy samples", error) &&

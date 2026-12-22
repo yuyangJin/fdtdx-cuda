@@ -32,9 +32,36 @@ __device__ inline Fields read(const float* e, const float* h, const float* previ
           {(avg(q)+avg(ym))*.5f, (avg(n+q)+avg(n+xm))*.5f, z*.125f}};
 }
 
+struct Materials {
+  const float* inv_eps;
+  const float* inv_mu;
+  const unsigned char* ids;
+};
+
+// Match the instruction emitted for 1 / inv_material in the compiled
+// upstream metric. Do not change the division mode of the field solver.
+__device__ inline float reciprocal(float x) {
+  float result;
+  asm("rcp.approx.f32 %0, %1;" : "=f"(result) : "f"(x));
+  return result;
+}
+
+__device__ inline float energy(const Fields& f, Materials m, size_t n, size_t q) {
+  float electric = 0, magnetic = 0;
+  #pragma unroll
+  for (int i=0; i<3; ++i) {
+    const float ie = m.ids ? m.inv_eps[m.ids[q]] : m.inv_eps[i*n+q];
+    const float im = m.ids ? 1.f : m.inv_mu[i*n+q];
+    electric += (.5f*reciprocal(ie))*(f.e[i]*f.e[i]);
+    magnetic += (.5f*reciprocal(im))*(f.h[i]*f.h[i]);
+  }
+  return electric+magnetic;
+}
+
 template<bool Exact>
 __global__ void gather(const float* e, const float* h, const float* previous,
-                       GridShape shape, size_t n, FieldProbe region, float* output, size_t count) {
+                       GridShape shape, size_t n, FieldProbe region, float* output, size_t count,
+                       Materials materials) {
   const size_t p = blockIdx.x*blockDim.x+threadIdx.x;
   if (p >= count) return;
   const size_t ij = p/region.extent.nz;
@@ -47,6 +74,16 @@ __global__ void gather(const float* e, const float* h, const float* previous,
   #pragma unroll
   for (int i=0; i<6; ++i) {
     if (region.components & (1u<<i)) output[count*(component++)+p] = i<3 ? f.e[i] : f.h[i-3];
+  }
+  if (region.components & FieldProbe::energy)
+    output[count*(component++)+p] = energy(f,materials,n,q);
+  #pragma unroll
+  for (int i=0; i<3; ++i) {
+    if (region.components & (FieldProbe::flux_x<<i)) {
+      const int j = (i+1)%3, k = (i+2)%3;
+      const float value = f.e[j]*f.h[k]-f.e[k]*f.h[j];
+      output[count*(component++)+p] = region.reverse_flux ? -value : value;
+    }
   }
 }
 } // namespace probe
