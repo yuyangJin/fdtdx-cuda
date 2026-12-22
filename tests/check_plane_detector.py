@@ -1,4 +1,5 @@
-"""Test M detector arithmetic independently of field propagation."""
+"""Test S or M detector arithmetic independently of field propagation."""
+import os
 import struct
 import subprocess
 import tempfile
@@ -7,8 +8,10 @@ from pathlib import Path
 from original_m import build, jax, jnp, np, root
 from fdtdx.core.physics.curl import interpolate_fields
 
-det, config = build(5, 1, "x", detector_context=True)
-shape = (80, 80, 2)
+dx = {"s": 10, "m": 5}[os.getenv("FDTD_SIZE", "m")]
+det, config = build(dx, 1, "x", detector_context=True)
+n = 400 // dx
+shape = (n, n, 2)
 head = struct.pack("3i", *shape)
 
 
@@ -18,7 +21,7 @@ def measure(e, steps):
     padded = jnp.pad(padded, ((0,0),(0,0),(0,0),(1,1)))
     fields, _ = interpolate_fields(padded, jnp.zeros_like(padded))
     # Repeat the interpolated first plane at the detector's physical location.
-    plane = jnp.broadcast_to(fields[..., :1], (3,80,80,600))
+    plane = jnp.broadcast_to(fields[..., :1], (3,n,n,3000//dx))
 
     def accumulate(t, state):
         return det.update(t, plane, plane, state, plane, 1.0)
@@ -38,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ref = np.asarray(measure(fields[:3], steps))
         case.write_bytes(head + fields.tobytes())
         header = head + struct.pack("2i", steps, 0)
-        source.write_bytes(header + bytes(6*80*80*steps*4))
+        source.write_bytes(header + bytes(6*n*n*steps*4))
         detector.write_bytes(header + bytes(8*steps))
         subprocess.run([root/"build/fdtd_step_kernel", case, out, str(steps), source,
                         detector, "--plane-detector", "--detector-clock",

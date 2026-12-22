@@ -17,19 +17,21 @@ int main(int argc, char** argv) {
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
   std::vector<const char*> positional;
-  const bool native = argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0;
+  const bool small = argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0;
+  const bool native = small || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
+  const auto grid = small ? pillar::small : pillar::medium;
   if (native) {
     if (argc != 4 || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
-      std::fprintf(stderr, "usage: %s --pillar-m output.bin x|y\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m output.bin x|y\n", argv[0]);
       return 1;
     }
     positional = {argv[1], argv[2]};
     gaussian = material_first = plane_detector = true;
-    src_z = pillar::source_z;
-    dx = pillar::dx;
+    src_z = grid.source_z;
+    dx = grid.dx;
     wavelength = pillar::wavelength;
     bandwidth = .2;
-    h_offset = .874773204f; // Yee half-cell delay in units of dt for the M grid
+    h_offset = .874773204f; // Yee half-cell delay in units of dt for both grids
     dt = float(.99 / std::sqrt(3.) * dx / pillar::speed);
     omega = float(2 * pillar::pi) * float(pillar::speed / wavelength);
   }
@@ -91,13 +93,13 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
-  int steps = native ? pillar::steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
+  int steps = native ? grid.steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
   fdtdx_cuda::CaseData input_case;
   std::string input_error;
   if (native) {
-    input_case.shape = {pillar::nx, pillar::ny, pillar::nz};
-    int cells = pillar::nx * pillar::ny * pillar::nz;
+    input_case.shape = {grid.nx, grid.ny, grid.nz};
+    int cells = grid.nx * grid.ny * grid.nz;
     input_case.E.resize(3*cells);
     input_case.H.resize(3*cells);
     input_case.psi_E.resize(6*cells);
@@ -135,7 +137,7 @@ int main(int argc, char** argv) {
     float *profiles = nullptr;
     CUDA_OK(cudaMalloc(&profiles, 12*nz*nf));
     CUDA_OK(cudaMemset(profiles, 0, 12*nz*nf));
-    pillar::cpml<<<(nz+127)/128,128>>>(profiles, profiles+6*nz);
+    pillar::cpml<<<(nz+127)/128,128>>>(profiles, profiles+6*nz, grid);
     CUDA_OK(cudaGetLastError());
     CUDA_OK(cudaMemcpyToSymbol(c_a_profile, profiles, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
     CUDA_OK(cudaMemcpyToSymbol(c_b_profile, profiles+6*nz, 6*nz*nf, 0, cudaMemcpyDeviceToDevice));
@@ -271,7 +273,7 @@ int main(int argc, char** argv) {
   }
   int monitor_z=-1; std::vector<float> phase; float *dphase=nullptr, *dphasor=nullptr; bool have_detector=false;
   if (native) {
-    monitor_z = pillar::monitor_z;
+    monitor_z = grid.monitor_z;
     have_detector = true;
     phase.resize(2*steps);
   } else if (positional.size() >= 5) {
@@ -318,7 +320,7 @@ int main(int argc, char** argv) {
   }
   if (native) {
     CUDA_OK(cudaMalloc(&d_material_id, n));
-    pillar::material<<<(n+255)/256,256>>>(d_material_id);
+    pillar::material<<<(n+255)/256,256>>>(d_material_id, grid);
     CUDA_OK(cudaGetLastError());
   } else if (z_profile) {
     CUDA_OK(cudaMalloc((void**)&d_material_id, material_ids.size() * sizeof(unsigned char)));
@@ -452,7 +454,8 @@ int main(int argc, char** argv) {
     }
     if (have_detector) {
       if (plane_detector) {
-        plane_phasor_kernel<<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        // The 40 x 40 reduction uses four warps per polarization.
+        plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
       } else if (fast_detector) {
         // Keep the detector's float32 accumulation order identical to the
         // reference detector. A parallel reduction changes rounding and

@@ -412,7 +412,7 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
   if (tid % 32 == 0) sums[tid / 32] = acc;
   __syncthreads();
   if (tid < 32) {
-    acc = sum_complex_warp(tid < 13 ? sums[tid] : make_float2(0, 0));
+    acc = sum_complex_warp(tid < blockDim.x / 32 ? sums[tid] : make_float2(0, 0));
     if (tid == 0) {
       float scale = 1.0f / (nx*ny);
       ph[2*component] += acc.x * scale;

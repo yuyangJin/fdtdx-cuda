@@ -1,4 +1,4 @@
-"""Export all M fields and monitor values using the upstream run_fdtd API."""
+"""Export all S or M fields and monitor values using the upstream run_fdtd API."""
 import math
 import os
 from pathlib import Path
@@ -108,8 +108,11 @@ if __name__ == "__main__":
     print(rev, fdtdx.__file__, jax.__version__, jax.devices())
     pol = os.environ.get("FDTD_POL", "x")
     assert pol in ("x", "y")
-    simulate, arrays, mask, config = build(5, 1, pol)
-    assert config.time_steps_total == 16784
+    size = os.environ.get("FDTD_SIZE", "m")
+    dx, shape, steps = {"m": (5, (80,80,600), 16784), "s": (10, (40,40,300), 8392)}[size]
+    simulate, arrays, mask, config = build(dx, 1, pol)
+    print("shape", shape, "steps", config.time_steps_total, "dt", config.time_step_duration)
+    assert config.time_steps_total == steps
     jax.block_until_ready((arrays, mask))
     start = time.perf_counter()
     fn = jax.jit(simulate).lower(arrays, mask).compile()
@@ -117,14 +120,15 @@ if __name__ == "__main__":
     start = time.perf_counter()
     result = jax.block_until_ready(fn(arrays, mask))
     print("run_s", time.perf_counter() - start, "phasor", result[-1])
-    dest = root / ("tests/data/upstream_m.bin" if pol == "x" else "tests/data/upstream_m_y.bin")
+    suffix = "_y" if pol == "y" else ""
+    dest = root / f"tests/data/upstream_{size}{suffix}.bin"
     dest.parent.mkdir(exist_ok=True)
     with dest.open("wb") as stream:
-        stream.write(struct.pack("3i", 80, 80, 600))
+        stream.write(struct.pack("3i", *shape))
         for x, count in zip(result, (3, 3, 6, 6, 2), strict=True):
             a = np.asarray(x)
             if x is result[-1]:
                 assert a.size == count and a.dtype == np.complex64
             else:
-                assert a.shape == (count, 80, 80, 600) and a.dtype == np.float32
+                assert a.shape == (count, *shape) and a.dtype == np.float32
             a.tofile(stream)

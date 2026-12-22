@@ -159,3 +159,18 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 bash -lc 'source scripts/load_env.sh &&
 两个 complex64 复振幅。此模式只需要编译好的程序及 CUDA 运行环境，
 无需网格、材料、光源或探测器输入文件。固定几何尺寸、材料和时间参数见
 src/cuda/pillar.cuh 及 docs/performance_baseline.md 的 #47。
+
+### 10 nm 网格与两种分辨率回归
+
+将上面的 `--pillar-m` 换成 `--pillar-s` 即可运行 40×40×300、8392 步的同一矩形柱。
+以下命令为两种偏振生成原版参考文件，再从临时目录启动独立的 CUDA 程序。
+参考生成所用的 Python 仅供测试。
+
+```bash
+for size in s m; do
+  for pol in x y; do
+    FDTD_SIZE=$size FDTD_POL=$pol srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G bash -lc 'source scripts/load_env.sh && python tests/original_m.py'
+  done
+done
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/run_native_pillar.sh --both
+```

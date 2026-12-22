@@ -11,8 +11,8 @@ trap 'rm -rf "$tmp"' EXIT
 cp build/fdtd_step_kernel "$tmp/"
 cd "$tmp"
 run_native() {
-  echo "native pol=$1"
-  time PATH=/usr/bin:/bin ./fdtd_step_kernel --pillar-m state "$1"
+  echo "native size=${3:-m} pol=$1"
+  time PATH=/usr/bin:/bin ./fdtd_step_kernel --pillar-"${3:-m}" state "$1"
   cat state state.phasor | cmp - "$root/tests/data/$2"
   echo "state_and_phasor_bitwise_equal=true"
   rm state state.phasor
@@ -26,6 +26,10 @@ run_file() {
   cat state state.phasor | cmp - "$root/tests/data/upstream_m.bin"
   rm state state.phasor
 }
+if [[ ${1:-} == --both ]]; then
+  run_native x upstream_s.bin s
+  run_native y upstream_s_y.bin s
+fi
 run_native y upstream_m_y.bin
 run_native x upstream_m.bin
 if [[ ${1:-} == --benchmark ]]; then

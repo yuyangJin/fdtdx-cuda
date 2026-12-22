@@ -10,7 +10,7 @@ ref=tests/data/upstream_m.bin
 pol=${FDTD_POL:-x}
 case "$pol" in x) ;; y) ref=tests/data/upstream_m_y.bin ;; *) exit 2 ;; esac
 if [[ ${1:-} != --reuse ]]; then
-  python -u tests/original_m.py
+  FDTD_SIZE=m python -u tests/original_m.py
   python -u tests/probe_upstream_cpml.py
 fi
 sha256sum "$ref"

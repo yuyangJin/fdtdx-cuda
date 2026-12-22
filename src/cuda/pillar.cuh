@@ -3,24 +3,31 @@
 #include <cmath>
 
 namespace pillar {
-// HOLO M: one 400 nm period, centered 200 x 120 x 600 nm rectangular
-// pillar. All interfaces coincide with cell edges at 5 nm resolution.
-constexpr int nx = 80, ny = 80, nz = 600, thickness = 100;
-constexpr int steps = 16784, source_z = 437, monitor_z = 191;
-constexpr double dx = 5e-9, wavelength = 633e-9, speed = 299792458.;
+// Both grids align with every interface of the 400 nm periodic unit cell.
+// The source and monitor positions use nearest-even rounding at half cells.
+struct Grid {
+  int nx, ny, nz, thickness, steps, source_z, monitor_z;
+  double dx;
+};
+constexpr Grid small{40,40,300,50,8392,218,96,10e-9};
+constexpr Grid medium{80,80,600,100,16784,437,191,5e-9};
+constexpr double wavelength = 633e-9, speed = 299792458.;
 constexpr double pi = 3.14159265358979323846;
 constexpr double eta = 4e-7 * pi * speed, eps = 1. / (eta * speed);
 
-__global__ void material(unsigned char* ids) {
+__global__ void material(unsigned char* ids, Grid grid) {
+  int nx = grid.nx, ny = grid.ny, nz = grid.nz;
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   if (q >= nx*ny*nz) return;
   int x = q/(ny*nz), y = q/nz%ny, z = q%nz;
-  bool inside = x >= 20 && x < 60 && y >= 28 && y < 52 && z < 360;
+  bool inside = x >= nx/4 && x < 3*nx/4 && y >= 7*ny/20 && y < 13*ny/20 && z < 3*nz/5;
   // Substrate extends through the lower absorbing boundary.
-  ids[q] = z < 240 ? 1 : (inside ? 2 : 0);
+  ids[q] = z < 2*nz/5 ? 1 : (inside ? 2 : 0);
 }
 
-__global__ void cpml(float* a, float* b) {
+__global__ void cpml(float* a, float* b, Grid grid) {
+  int nz = grid.nz, thickness = grid.thickness;
+  double dx = grid.dx;
   int k = blockIdx.x * blockDim.x + threadIdx.x;
   if (k >= nz) return;
   for (int axis = 2; axis <= 5; axis += 3) {
