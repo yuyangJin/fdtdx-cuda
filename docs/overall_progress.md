@@ -45,7 +45,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | plane-major z 域布局 | 当前分支 `feat#136-plane-major-domain-layout` | 双 A100、E/H 逐位一致 | 局部字段改成 `[z][x,y][component]`，halo 可直接连续传输。三次通信测量 0.152--0.156 ms，约为 packed 方案的四分之一。尚未集成生产 CLI |
 | stream/event halo 原型 | 当前分支 `feat#137-async-domain-halo` | sync/async 两种路径均逐位一致 | 使用 CUDA event 保证 halo 的生产和消费顺序。8×8×16 小测例没有稳定收益。参数化的 80×80×600、100 步测例也逐位通过，当前仍未形成稳定端到端收益 |
 | z 域通信大测例 | `DOMAIN_NX=80 DOMAIN_NY=80 DOMAIN_NZ=600 DOMAIN_STEPS=100` | sync/async 均 `array_equal` | 同步路径 halo host 计时约 3.07--3.18 ms，异步 enqueue 计时约 5.62--5.74 ms。该 host 计时不等于 GPU 实际通信时间，wall time 受作业启动和节点状态影响，因此没有据此宣称加速 |
-| 纯 z 域计算基准 | 同一 80×80×600、100 步输入，三次 A100 复测 | domain path 保持 kernel 级逐位验证 | 单 GPU 30.878--30.901 ms，双 GPU 同步 35.017--35.058 ms，双 GPU stream/event 19.463--20.678 ms。异步原型约 1.50--1.59 倍。该结果只覆盖 z-only、各向同性材料原型 |
+| 纯 z 域计算基准 | 同一 80×80×600 输入，A100 三次复测 | domain path 保持 kernel 级逐位验证 | 100 步时单 GPU 30.878--30.901 ms，双 GPU async 19.463--20.678 ms。扩展到 1,000 步后单 GPU 275.192--299.152 ms，双 GPU async 203.002--204.452 ms，约 1.35--1.47 倍。该结果只覆盖 z-only、各向同性材料原型 |
 
 ## 已测试但没有纳入正式代码的方案
 
