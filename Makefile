@@ -9,7 +9,7 @@ all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper
 
 build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu include/fdtdx_cuda/bic_transmission.hpp include/fdtdx_cuda/pillar_response.hpp src/cuda/bic_empty.cuh src/cuda/bic.cuh src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
-	$(NVCC) $(NVCCFLAGS) -Xcompiler=-ffp-contract=off $< build/fdtd_case_io.o -Iinclude -o $@
+	$(NVCC) $(NVCCFLAGS) -Xcompiler=-ffp-contract=off -Xcompiler=-pthread $< build/fdtd_case_io.o -Iinclude -o $@
 
 build/cuda_stepper.o: src/cuda/cuda_stepper.cu src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/cuda_stepper.hpp include/fdtdx_cuda/case_io.hpp build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build

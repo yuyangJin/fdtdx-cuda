@@ -10,7 +10,7 @@ size=${1:?l or xl}
 [[ $size == l || $size == xl ]]
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-time "${FDTD_BUILD_DIR:-build}/fdtd_step_kernel" "--pillar-response-$size" "$tmp/run"
+time "${FDTD_BUILD_DIR:-build}/fdtd_step_kernel" "--pillar-response-$size" "$tmp/run" "${@:2}"
 for pol in x y; do
   suffix=""
   if [[ $pol == y ]]; then suffix=_y; fi

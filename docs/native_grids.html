@@ -4,9 +4,36 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–75</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–76</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
-<h2>总览 · 只需要透射率和相位时</h2>
+<h2>总览 · 同一个任务值得用两张 A100 吗？</h2>
+<table><tr><th>双偏振完整任务</th><th>原版单卡</th><th>CUDA 单卡</th><th>CUDA 双卡</th><th>建议</th></tr>
+<tr><td>S</td><td>36.819 秒</td><td>0.719 秒</td><td>0.885 秒</td><td>单卡</td></tr>
+<tr><td>M</td><td>221.861 秒</td><td>5.627 秒</td><td>3.365 秒</td><td>双卡省 2.262 秒</td></tr>
+<tr><td>L</td><td>未测</td><td>84.378 秒</td><td>42.773 秒</td><td>双卡省 41.605 秒</td></tr>
+<tr><td>XL</td><td>未测</td><td>1.026 秒</td><td>1.129 秒</td><td>单卡</td></tr></table>
+<p>每次计算两种偏振各自的有柱、无柱透射光，输出六项指标，跳过全场保存。原版在第一张卡运行一次，包含即时编译。预编译 CUDA 交替使用第一张卡和两张卡，各三次取中位数，L 各一次。四种规模均通过原版精度检查。</p>
+<p>M 相对原版单卡快 39.43 倍，增加第二张卡后达到 65.93 倍。双卡本身带来 1.67 倍加速。以卡数乘运行秒数估算，M 从 5.627 增至 6.730 GPU 秒。追求更低用卡成本时可以继续使用单卡。</p>
+<h2>两张卡如何分工？</h2>
+<p>光沿 z 方向入射，电场可以沿 x 方向振动，也可以沿 y 方向振动。矩形柱在两个方向上的宽度不同，透射光需要分别计算。两束光对应两次独立实验，各有自己的电场、磁场和探测器。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 350" role="img" aria-label="从光源朝基底俯视，两个矩形柱分别受到水平电场和竖直电场激励。每张卡同时保有一整个周期网格。">
+<defs>
+<pattern id="pol76grid" width="14" height="14" patternUnits="userSpaceOnUse"><path d="M14 0H0V14" stroke="#a4bfce" fill="none"/></pattern>
+<marker id="pol76arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#c4480e"/></marker>
+<g id="pol76cell"><rect x="-126" y="-126" width="252" height="252" fill="#edf5fa" stroke="#247692" stroke-width="2"/>
+<rect x="-63" y="-37.8" width="126" height="75.6" fill="#91b8df" stroke="#145586" stroke-width="2"/>
+<rect x="-126" y="-126" width="252" height="252" fill="url(#pol76grid)"/></g>
+<g id="pol76wave" stroke="#c4480e" stroke-width="4" marker-start="url(#pol76arrow)" marker-end="url(#pol76arrow)">
+<path d="M-84 -84H84"/><path d="M-84 0H84"/><path d="M-84 84H84"/></g>
+</defs>
+<g text-anchor="middle"><text x="225" y="26">GPU 0 · 入射电场沿 x 振动</text><text x="715" y="26">GPU 1 · 入射电场沿 y 振动</text>
+<g transform="translate(225 174)"><use href="#pol76cell"/><use href="#pol76wave"/></g>
+<g transform="translate(715 174)"><use href="#pol76cell"/><use href="#pol76wave" transform="rotate(90)"/></g>
+<text x="470" y="126">俯视一个周期</text><text x="470" y="156">400 × 400 nm</text>
+<text x="470" y="196" fill="#145586">蓝色为柱顶</text><text x="470" y="225" fill="#c4480e">橙色为电场方向</text>
+<text x="225" y="334">有柱与无柱各一次，得到 x 入射结果</text><text x="715" y="334">有柱与无柱各一次，得到 y 入射结果</text></g>
+</svg></div><figcaption>从光源向下看，光垂直进入纸面。每张卡拥有完整网格，图中网格为示意。每张卡都要再移除蓝色柱子算一次空基底。两卡之间没有网格切口，也无需每一步交换电磁场。计算结束后主机等待两边就绪，依次写入两组结果。</figcaption></figure>
+<h2>前一轮单卡测试 · 只需要透射率和相位时</h2>
 <table><tr><th>双偏振完整任务</th><th>未修改的 fdtdx</th><th>纯 C++/CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm</td><td>36.643 秒</td><td>0.703 秒</td><td>52.12 倍</td></tr>
 <tr><td>S · 同样输入复测</td><td>46.819 秒</td><td>0.697 秒</td><td>67.17 倍</td></tr>

@@ -1,4 +1,5 @@
 #include <cmath>
+#include <future>
 #include <cerrno>
 #include <type_traits>
 #include <algorithm>
@@ -690,7 +691,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     int base = 0;
     if (block_graph && steps >= 2*depth) {
       cudaGraph_t graph = nullptr;
-      CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+      // The other polarization may allocate on its own device during capture.
+      CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
       const auto capture_status = enqueue_batch(0,depth);
       CUDA_OK(cudaStreamEndCapture(stream,&graph));
       CUDA_OK(capture_status);
@@ -874,29 +876,62 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
 }
 
 static int run_pillar_response(int argc, char** argv, const char* mode) {
-  const bool save_fields = argc < 4 || std::strcmp(argv[argc-1],"--no-fields") != 0;
-  if (!save_fields) --argc;
-  if ((argc != 3 && argc != 6) || !*argv[2] ||
-      (argc == 6 && std::strcmp(argv[3],"--width-nm"))) {
-    std::fprintf(stderr,"usage: %s %s prefix [--width-nm X Y] [--no-fields]\n",argv[0],argv[1]);
+  bool save_fields = true, dual = false;
+  int widths = 0;
+  auto usage = [&]() {
+    std::fprintf(stderr,"usage: %s %s prefix [--width-nm X Y] [--no-fields] [--dual-gpu]\n",argv[0],argv[1]);
     return 1;
+  };
+  if (argc < 3 || !*argv[2]) return usage();
+  for (int i=3; i<argc; ++i) {
+    if (!std::strcmp(argv[i],"--no-fields") && save_fields) save_fields = false;
+    else if (!std::strcmp(argv[i],"--dual-gpu") && !dual) dual = true;
+    else if (!std::strcmp(argv[i],"--width-nm") && !widths && i+2 < argc) {
+      widths = i+1;
+      i += 2;
+    } else return usage();
+  }
+  if (dual) {
+    int count = 0;
+    CUDA_OK(cudaGetDeviceCount(&count));
+    if (count < 2) {
+      std::fprintf(stderr,"--dual-gpu requires two visible CUDA devices\n");
+      return 1;
+    }
   }
   const std::string prefix(argv[2]);
   fdtdx_cuda::PillarResponse responses[2];
-  for (int i=0; i<2; ++i) {
+  // Each host thread owns its CUDA context, constants, stream and output paths.
+  auto run = [&](int i) -> int {
+    if (dual) {
+      CUDA_OK(cudaSetDevice(i));
+      std::fprintf(stderr,"polarization=%c cuda_device=%d\n","xy"[i],i);
+    }
     const char* pol = i ? "y" : "x";
     const auto path = prefix+"."+pol, bare = path+".empty";
     const char* args[] = {argv[0],mode,path.c_str(),pol,"--width-nm",
-                          argc == 6 ? argv[4] : nullptr,argc == 6 ? argv[5] : nullptr};
+                          widths ? argv[widths] : nullptr,widths ? argv[widths+1] : nullptr};
     const char* reference[] = {argv[0],mode,bare.c_str(),pol,"--empty"};
     fdtdx_cuda::PillarPhasor pillar{}, empty{};
-    if (simulate(argc+1,args,nullptr,&pillar,save_fields) ||
+    if (simulate(widths ? 7 : 4,args,nullptr,&pillar,save_fields) ||
         simulate(5,reference,nullptr,&empty,save_fields)) return 1;
     if (!fdtdx_cuda::pillar_response(pillar,empty,i,responses[i])) {
       std::fprintf(stderr,"invalid reference or nonfinite response for %s\n",pol);
       return 1;
     }
-  }
+    return 0;
+  };
+  if (dual) {
+    try {
+      auto y = std::async(std::launch::async,run,1);
+      const int x_status = run(0);
+      const int y_status = y.get();
+      if (x_status || y_status) return 1;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,"dual GPU run failed: %s\n",e.what());
+      return 1;
+    }
+  } else if (run(0) || run(1)) return 1;
   return fdtdx_cuda::write_pillar_response(prefix+".json",responses);
 }
 

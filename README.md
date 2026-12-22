@@ -573,6 +573,27 @@ for size in l xl; do
 done
 ```
 
+### 可选双卡偏振并行
+
+单柱双偏振命令加 `--dual-gpu` 后，设备 0 负责 x 偏振，设备 1 负责
+y 偏振。每张卡各做一次有柱和一次空基底计算，保留原有的网格和累加顺序。
+程序只使用 Slurm 分配后可见的前两张卡。默认仍为单卡，双卡选项在
+可见设备不足时会报错。两种模式都能用 `--width-nm X Y` 和 `--no-fields`。
+
+```bash
+source scripts/load_env.sh
+make build/fdtd_step_kernel
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c4 --mem=24G build/fdtd_step_kernel --pillar-response-m build/dual --dual-gpu --no-fields
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c4 --mem=16G tests/check_polarizations.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c6 --mem=48G tests/benchmark_polarizations.sh m
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c6 --mem=48G python tests/check_response_fields.py m --dual-gpu
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c4 --mem=32G tests/check_response_checkpoints.sh l --dual-gpu
+srun -N1 -n1 -p octave --gres=gpu:a100:2 -c4 --mem=16G tests/compare_gpu_count.sh l
+```
+
+原版对照只看得到第一张卡。S 和 M 可直接运行原版，L 和 XL 使用上节的
+原版终点文件。测试单次任务的延迟时，单卡和双卡统一跳过全场写盘。
+
 ### 单柱空基底的单列计算
 
 S、M、L 和 XL 的双偏振入口默认只在空基底时使用单列传播。每层内的材料与激励
