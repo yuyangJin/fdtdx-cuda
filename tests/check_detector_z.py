@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for k in sorted({0, nz//2, nz-1}):
             det.write_bytes(head + struct.pack("2i2f", 1, k, 1, 0))
             expected = np.asarray(e[:2,:,:,k]).mean(axis=(1,2)).astype(np.complex64)
-            for opts in ([], ["--fast-detector"], ["--record-detector"]):
+            for opts in ([], ["--fast-detector"], ["--record-detector"], ["--plane-detector"]):
                 subprocess.run([bin_dir/"fdtd_step_kernel", case, out, "1", src, det, *opts],
                                check=True)
                 actual = np.fromfile(str(out)+".phasor", np.complex64)

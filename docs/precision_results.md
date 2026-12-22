@@ -286,3 +286,39 @@ python tests/probe_upstream_cpml.py
 FDTD_PREFIX_CASE=tests/data/direct_cpml.bin FDTD_PREFIX_SOURCE=tests/data/direct_source_1024.bin \
   python tests/upstream_prefix.py 72 80
 ```
+
+## #45 完整 M 的场量和探测器均与原版逐字节一致
+
+2026-12-22，octave A100-PCIE-40GB，nvcc -O3 --fmad=false -arch=sm_80。
+沿用 #41 的 fdtdx 0.6.2、JAX 0.7.2 和 #44 的输入生成方法。
+x 偏振，5 nm，80×80×600，16,784 步。作业 334012 复用输入，334013
+重新运行未修改的 run_fdtd 并重新生成输入。两次参考哈希均与 #41 一致。
+
+| 输出 | array_equal | 最大绝对误差 | 最大相对误差 | 差异数 |
+|---|---|---:|---:|---:|
+| E、H、psi_E、psi_H 各自 | True | 0 | 0 | 0 |
+| Ex、Ey 两个复振幅 | True | 0 | 0 | 0 |
+
+状态文件和探测器另做字节比较。此前 #44 的探测器最大绝对误差为 1.0464816e-5。
+探测器测量通过平面的光波强度和相位所需的复振幅。每步先把电场插值到同一位置，
+每个点乘以该时刻的复相位，再求空间平均，最后按时间累加。
+--detector-clock 使用秒和弧度每秒，覆盖文件中的相位表。先将步数乘以时间间隔并舍入，
+再乘角频率。角频率来自 float32(2π) 乘 float32(c/633 nm)。
+--plane-detector 每个偏振使用一个 416 线程块，每线程跨 416 点累加，
+13 个 warp 各自按 16、8、4、2、1 的距离成对求和，首个 warp 再合并 13 项。
+这与原版在此网格的求和顺序一致。其他网格及其他编译器仍需独立验证。
+保留原串行及记录路径。无需把每步两张平面拷回 CPU，节省 859340800 字节记录空间。
+
+作业 334013 原版编译 2.339 秒、编译后执行 49.155 秒。CUDA event 4.732 秒，
+CLI 含输入输出 8.984 秒，未含输入生成。两者计时边界不同，不作为端到端加速比。
+作业 334014 用原版 PhasorDetector.update 独立验证 80×80×2 随机场，种子及步数
+分别为 (17,1)、(23,19)、(89,257)，三组复数均逐字节相同，误差及差异数均为零。
+另通过七个插值位置的检查。当前仅验证 CLI 的选定选项。原版生成测试输入，
+独立 C++ 输入生成和对象接口的等价性仍需验证。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G bash -lc 'source scripts/load_env.sh && python tests/check_plane_detector.py'
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=32G tests/run_original_m.sh
+```

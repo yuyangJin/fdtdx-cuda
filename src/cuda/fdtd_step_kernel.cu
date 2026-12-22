@@ -2,6 +2,8 @@
 #include <algorithm>
 #include "fdtd_kernels.cuh"
 int main(int argc, char** argv) {
+  bool plane_detector = false;
+  float dt = 0, omega = 0;
   bool lossless = false, fast_detector = false, record_detector = false, cuda_graph = false;
   bool sparse_psi = true, material_first = false;
   bool z_profile = true, z_profile_explicit = false;
@@ -11,6 +13,13 @@ int main(int argc, char** argv) {
   std::vector<const char*> positional;
   for (int ai = 1; ai < argc; ++ai) {
     if (std::strcmp(argv[ai], "--lossless") == 0) lossless = true;
+    else if (std::strcmp(argv[ai], "--plane-detector") == 0) plane_detector = true;
+    else if (std::strcmp(argv[ai], "--detector-clock") == 0) {
+      if (ai + 2 >= argc) return 1;
+      dt = std::strtof(argv[++ai], nullptr);
+      omega = std::strtof(argv[++ai], nullptr);
+      if (!(dt > 0 && omega > 0 && std::isfinite(dt*omega))) return 1;
+    }
     else if (std::strcmp(argv[ai], "--fast-detector") == 0) fast_detector = true;
     else if (std::strcmp(argv[ai], "--record-detector") == 0) record_detector = true;
     else if (std::strcmp(argv[ai], "--cuda-graph") == 0) cuda_graph = true;
@@ -45,8 +54,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "--trace-cell and --trace-output must be provided together\n");
     return 1;
   }
-  if (positional.size() < 2 || positional.size() > 5 || (fast_detector && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+  if (positional.size() < 2 || positional.size() > 5 || (fast_detector + record_detector + plane_detector > 1) ||
+      ((plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -240,6 +250,10 @@ int main(int argc, char** argv) {
   if (have_detector) {
     CUDA_OK(alloc(&dphase,phase.size()*nf)); CUDA_OK(cudaMemcpy(dphase,phase.data(),phase.size()*nf,cudaMemcpyHostToDevice));
     CUDA_OK(cudaMalloc((void**)&dphasor,4*nf)); CUDA_OK(cudaMemset(dphasor,0,4*nf));
+    if (dt > 0 && steps > 0) {
+      detector_clock<<<(steps+255)/256,256>>>(dphase, steps, dt, omega);
+      CUDA_OK(cudaGetLastError());
+    }
     if (fast_detector) CUDA_OK(cudaMalloc((void**)&dpartial,detector_blocks*4*nf));
     if (record_detector) CUDA_OK(cudaMalloc((void**)&drecord,(size_t)steps*plane*2*nf));
   }
@@ -351,7 +365,9 @@ int main(int argc, char** argv) {
       return 1;
     }
     if (have_detector) {
-      if (fast_detector) {
+      if (plane_detector) {
+        plane_phasor_kernel<<<2,416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+      } else if (fast_detector) {
         // Keep the detector's float32 accumulation order identical to the
         // reference detector. A parallel reduction changes rounding and
         // changes the reported phasor even when the FDTD state is unchanged.

@@ -35,7 +35,7 @@ from common import LAY, S, pillar_fraction
 EPS0, C0 = 8.8541878128e-12, 299_792_458.0
 
 
-def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False):
+def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False, detector_context=False):
     wl, P, H = S["wavelength_nm"], S["period_nm"], S["pillar_height_nm"]
     n, k, nsub = S["n_pillar"], S["k_pillar"], S["n_substrate"]
     n1 = int(round(P / dx_nm)); dx = P / n1 * 1e-9; nx = n1 * cells
@@ -80,6 +80,8 @@ def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_
     placed, arrays, params, config, _ = fdtdx.place_objects(object_list=objs, config=config, constraints=cons, key=key)
     arrays, run_objs, _ = fdtdx.apply_params(arrays, placed, params, key)
     arrays = fdtdx.extend_material_to_pml(objects=run_objs, arrays=arrays)
+    if detector_context:
+        return run_objs.forward_detectors[0], config
     if source_context:
         return run_objs.sources[0], arrays
     inv_p = jnp.asarray(1.0 / eps_r, config.dtype); inv_a = jnp.asarray(1.0, config.dtype)

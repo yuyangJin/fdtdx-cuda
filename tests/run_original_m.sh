@@ -16,7 +16,7 @@ sha256sum "$ref" "${base}_expected.bin"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 time build/fdtd_step_kernel tests/data/direct_cpml.bin "$tmp/state" 16784 \
-  tests/data/direct_source_16784.bin "${base}_detector.bin" --record-detector --material-first
+  tests/data/direct_source_16784.bin "${base}_detector.bin" --plane-detector --detector-clock 9.532874347655028e-18 2.97575306e15 --material-first
 status=0
 python tests/compare_state.py "$ref" "$tmp/state" || status=1
 python - "$ref" "$tmp/state.phasor" <<'PY' || status=1

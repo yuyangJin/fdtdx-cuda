@@ -375,3 +375,48 @@ __global__ void trace_cell_kernel(const float* E, const float* H,
   for (int c = 0; c < 6; ++c) out[12 + c] = psi_H[c * n + q];
 }
 
+
+// Match the upstream float32 clock: round t*dt before multiplying by omega.
+__global__ void detector_clock(float* phase, int steps, float dt, float omega) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t < steps) {
+    float angle = (float(t) * dt) * omega;
+    sincosf(angle, &phase[2*t+1], &phase[2*t]);
+  }
+}
+
+__device__ inline float2 sum_complex_warp(float2 x) {
+  for (int d = 16; d; d >>= 1) {
+    x.x += __shfl_down_sync(0xffffffff, x.x, d);
+    x.y += __shfl_down_sync(0xffffffff, x.y, d);
+  }
+  return x;
+}
+
+// One block per polarization. For 6400 samples the upstream A100 reduction
+// uses 13 warps, strided local sums, then two rounds of warp shuffles.
+__global__ void plane_phasor_kernel(const float* E, float* ph, const float* phase,
+                                    int z, int nx, int ny, int nz, int t) {
+  __shared__ float2 sums[13];
+  const int tid = threadIdx.x, component = blockIdx.x;
+  const float* field = E + component * nx * ny * nz;
+  float2 acc = {0, 0};
+  for (int p = tid; p < nx*ny; p += blockDim.x) {
+    int i = p / ny, j = p % ny;
+    int prev = component ? i*ny + prev_periodic(j, ny) : prev_periodic(i, nx)*ny + j;
+    float v = detector_sample(field, p*nz+z, prev*nz+z, z, nz);
+    acc.x += v * phase[2*t];
+    acc.y += v * phase[2*t+1];
+  }
+  acc = sum_complex_warp(acc);
+  if (tid % 32 == 0) sums[tid / 32] = acc;
+  __syncthreads();
+  if (tid < 32) {
+    acc = sum_complex_warp(tid < 13 ? sums[tid] : make_float2(0, 0));
+    if (tid == 0) {
+      float scale = 1.0f / (nx*ny);
+      ph[2*component] += acc.x * scale;
+      ph[2*component+1] += acc.y * scale;
+    }
+  }
+}
