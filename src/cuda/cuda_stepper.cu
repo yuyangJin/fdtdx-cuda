@@ -75,8 +75,7 @@ struct CudaStepper::Impl {
   int plane = 0;
   int blocks = 0;
   int threads = 128;
-  int pml = 0;
-  bool zero_interior_psi = false;
+  bool sparse_psi = false;
   bool use_z_profile = false;
   bool has_source = false;
   bool has_detector = false;
@@ -264,42 +263,15 @@ struct CudaStepper::Impl {
     return true;
   }
 
-  void configure_pml() {
-    bool any_active = false;
-    int first_inactive = -1;
-    bool active_after_gap = false;
-    for (int k = 0; k < shape.nz / 2; ++k) {
-      bool active = false;
-      for (int component = 0; component < 6; ++component) {
-        if (host.b[static_cast<std::size_t>(component) * n + k] != 1.0f) active = true;
-      }
-      if (active) {
-        if (first_inactive >= 0) active_after_gap = true;
-        any_active = true;
-      } else if (first_inactive < 0) {
-        first_inactive = k;
-      }
-    }
-    if (any_active && first_inactive > 0 && !active_after_gap) pml = first_inactive;
-    else if (any_active) pml = -1;
-    else pml = 0;
-    zero_interior_psi = pml >= 0;
-    if (!zero_interior_psi) return;
-    for (int component = 0; component < 6 && zero_interior_psi; ++component) {
-      for (int i = 0; i < shape.nx && zero_interior_psi; ++i) {
-        for (int j = 0; j < shape.ny && zero_interior_psi; ++j) {
-          for (int k = pml; k < shape.nz - pml; ++k) {
-            const std::size_t q =
-                (static_cast<std::size_t>(i) * shape.ny + j) * shape.nz + k;
-            if (host.psi_E[static_cast<std::size_t>(component) * n + q] != 0.0f ||
-                host.psi_H[static_cast<std::size_t>(component) * n + q] != 0.0f) {
-              zero_interior_psi = false;
-              break;
-            }
-          }
-        }
-      }
-    }
+  bool can_skip_inactive_psi() const {
+    if (!options.enable_sparse_psi || !use_z_profile) return false;
+    // The profile check already proved ax=ay=0 and bx=by=1 everywhere.
+    // A skipped z term must preserve +0 even when its difference is negative.
+    auto positive_zero = [](float v) { return v == 0.f && !std::signbit(v); };
+    auto valid_decay = [](float v) { return std::isfinite(v) && !std::signbit(v); };
+    return std::all_of(b_profile.begin(),b_profile.end(),valid_decay) &&
+           std::all_of(host.psi_E.begin(),host.psi_E.end(),positive_zero) &&
+           std::all_of(host.psi_H.begin(),host.psi_H.end(),positive_zero);
   }
 
   bool allocate_copy(float** device, const std::vector<float>& values,
@@ -401,7 +373,11 @@ struct CudaStepper::Impl {
                         float* e_out, float* pe_out, int time_step) {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_e : nullptr;
-    if (use_z_profile) {
+    if (sparse_psi) {
+      update_e_kernel<true, true, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else if (use_z_profile) {
       update_e_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
           h_in, pe_in, db, da, dik, e_in, die, d_material_id, dse, e_out, pe_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
@@ -417,7 +393,11 @@ struct CudaStepper::Impl {
                         float* h_out, float* ph_out, int time_step) {
     const int src_z = has_source ? source.source_z : -1;
     const float* src = has_source ? dsrc_h : nullptr;
-    if (use_z_profile) {
+    if (sparse_psi) {
+      update_h_kernel<true, true, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
+          e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
+          src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
+    } else if (use_z_profile) {
       update_h_kernel<true, false, false, ProfileStorage::PerInstance><<<blocks, threads, 3 * threads * sizeof(float), stream>>>(
           e_in, ph_in, db, da, dik, h_in, dim, dsh, h_out, ph_out,
           src, src_z, plane, time_step, shape.nx, shape.ny, shape.nz, kC, kEta0);
@@ -497,7 +477,7 @@ struct CudaStepper::Impl {
     if (region && (!valid_region(*region) || region->components > 63))
       return fail(error, "invalid spatial phasor region or component mask");
     if (!configure_profile()) return false;
-    configure_pml();
+    sparse_psi = can_skip_inactive_psi();
     if (!cuda_fail(cudaStreamCreate(&stream), "create CUDA stream", error) ||
         !cuda_fail(cudaEventCreate(&event_start), "create start event", error) ||
         !cuda_fail(cudaEventCreate(&event_end), "create end event", error)) return false;
@@ -840,5 +820,8 @@ double CudaStepper::kernel_seconds(std::string* error) const {
 }
 bool CudaStepper::initialized() const noexcept { return impl_->is_initialized; }
 int CudaStepper::current_step() const noexcept { return impl_->step_index; }
+bool CudaStepper::uses_sparse_psi() const noexcept {
+  return impl_->is_initialized && impl_->sparse_psi;
+}
 
 }  // namespace fdtdx_cuda

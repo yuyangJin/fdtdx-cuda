@@ -1074,3 +1074,12 @@ complex64 结果与未修改 fdtdx 0.6.2 逐字节相同，array_equal=True、
 max_abs=0、max_rel=0、nonzero=0。作业 334301 重跑 #89 的全部 24 组
 逐点输出及纯运行时检查，均通过。Make 和 CMake 构建通过。未验证超过
 两级的复数求和或其他架构。
+
+## #91 · sparse CPML 精度回归
+
+作业 334346 在 octave A100 上运行 isolation 回归，stream 与 CUDA graph
+路径均通过。作业 334347 的完整套件以未修改 fdtdx 0.6.2 为唯一 reference，
+覆盖随机、零场、退化网格、lossless/lossy、CPML、source、detector、短序列
+以及 128 步 M 案例。所有 E、H、psi_E、psi_H 和 detector 结果均为
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。M 案例还将
+sparse 和强制 dense Stepper 输出逐字节比较，结果相同。

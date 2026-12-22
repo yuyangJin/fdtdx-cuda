@@ -51,12 +51,14 @@ int main(int argc, char** argv) {
   }
   fdtdx_cuda::StepperOptions options;
   options.enable_cuda_graph = use_graph;
+  options.enable_sparse_psi = std::getenv("FDTD_DENSE_PSI") == nullptr;
   fdtdx_cuda::CudaStepper stepper(std::move(input), options);
   if (!stepper.initialize(source_ptr, detector_ptr, &error) ||
       !stepper.run(0, steps, &error)) {
     std::fprintf(stderr, "stepper failed: %s\n", error.c_str());
     return 1;
   }
+  std::printf("sparse_psi=%d\n",stepper.uses_sparse_psi());
   fdtdx_cuda::CaseData output;
   if (!stepper.copy_state(output, &error) ||
       !fdtdx_cuda::write_state_file(argv[2], output.shape, output, &error)) {

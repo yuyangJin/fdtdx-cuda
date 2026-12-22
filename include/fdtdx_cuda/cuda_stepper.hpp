@@ -22,6 +22,8 @@ struct StepperOptions {
   int threads_per_block = 128;
   // Interpolate the detector plane once per step for dense spectra.
   bool share_spectrum_samples = true;
+  // Skip inactive CPML updates only for verified z profiles with zero history.
+  bool enable_sparse_psi = true;
 };
 
 enum class PhasorScaling { Continuous, Pulse };
@@ -130,6 +132,7 @@ class CudaStepper {
 
   bool initialized() const noexcept;
   int current_step() const noexcept;
+  bool uses_sparse_psi() const noexcept;
 
  private:
   struct Impl;
