@@ -35,7 +35,7 @@ from common import LAY, S, pillar_fraction
 EPS0, C0 = 8.8541878128e-12, 299_792_458.0
 
 
-def build(dx_nm: float, cells: int, pol: str):
+def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False):
     wl, P, H = S["wavelength_nm"], S["period_nm"], S["pillar_height_nm"]
     n, k, nsub = S["n_pillar"], S["k_pillar"], S["n_substrate"]
     n1 = int(round(P / dx_nm)); dx = P / n1 * 1e-9; nx = n1 * cells
@@ -80,17 +80,21 @@ def build(dx_nm: float, cells: int, pol: str):
     placed, arrays, params, config, _ = fdtdx.place_objects(object_list=objs, config=config, constraints=cons, key=key)
     arrays, run_objs, _ = fdtdx.apply_params(arrays, placed, params, key)
     arrays = fdtdx.extend_material_to_pml(objects=run_objs, arrays=arrays)
+    if source_context:
+        return run_objs.sources[0], arrays
     inv_p = jnp.asarray(1.0 / eps_r, config.dtype); inv_a = jnp.asarray(1.0, config.dtype)
     sig = jnp.asarray(sigma * dx, config.dtype)
 
-    def simulate(arr, mxy):
+    def simulate(arr, mxy, stop=None):
         m = mxy[None, :, :, None]
         inv = jnp.broadcast_to(inv_a + m * (inv_p - inv_a), (arr.inv_permittivities.shape[0], nx, nx, hc))
         arr = arr.at["inv_permittivities"].set(arr.inv_permittivities.at[:, :, :, z0:z1].set(inv))
         if arr.electric_conductivity is not None:                     # only allocated when k > 0
             cond = jnp.broadcast_to(m * sig, (arr.electric_conductivity.shape[0], nx, nx, hc))
             arr = arr.at["electric_conductivity"].set(arr.electric_conductivity.at[:, :, :, z0:z1].set(cond))
-        _, out = fdtdx.run_fdtd(arrays=arr, objects=run_objs, config=config, key=key, show_progress=False)
+        if material_probe:
+            return arr.inv_permittivities
+        _, out = fdtdx.run_fdtd(arrays=arr, objects=run_objs, config=config, key=key, stopping_condition=stop, show_progress=False)
         f = out.fields
         return f.E, f.H, f.psi_E, f.psi_H, out.detector_states["ph"]["phasor"][0, 0]
 
