@@ -231,10 +231,11 @@ FDTD_SIZE=l srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/
 
 ### M 和 L 网格的时间分块
 
-M 默认沿 z 方向按 64 层分块，每块连续推进最多 24 步。L 每块 24 层、最多 11 步。S、XL
+单柱 M 默认沿 z 方向按 80 层分块，每块连续推进最多 32 步。
+双条 M 和单柱 M 的 `--depth-layout` 仍使用 64 层、24 步。L 每块 24 层、最多 11 步。S、XL
 保留各自的原更新顺序。可用 `--double-buffer` 回退到整网格双缓冲，
 或用 `--in-place` 选择整网格原地更新。原生介质柱入口可显式指定
-`--time-block 宽度 步数`，宽度取 32、64、128，L 的横截面布局还支持 16、24、40、48。每块步数为 1 到
+`--time-block 宽度 步数`，宽度取 32、64、128，单柱 M 的横截面布局还支持 80，L 的横截面布局还支持 16、24、40、48。每块步数为 1 到
 宽度的一半减一，不能同时指定双缓冲。可与 `--steps N` 联用。
 
 ```bash
@@ -243,11 +244,18 @@ make -j2
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pillar-m build/m.bin x --time-block 64 24
 ```
 
+上述命令显式恢复旧的分块参数。下面先检查原版精度，再与保留的 #76 可执行文件比较完整双偏振任务。
+
+```bash
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G tests/check_medium_slab.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G tests/benchmark_medium_slab.sh build/v76/fdtd_step_kernel
+```
+
 [空间分块的物理解释与实测结果](docs/native_grids.html)
 
 ### 时间分块的 CUDA Graph 调度
 
-M 的 64 层、24 步和 L 的 24 层、11 步配置默认启用 CUDA Graph。一次捕获一批场更新、
+单柱 M 的 80 层、32 步，M 的 64 层、24 步和 L 的 24 层、11 步配置默认启用 CUDA Graph。一次捕获一批场更新、
 光源注入和探测器采样，后续批次只替换光源和相位数据。用
 `--no-block-graph` 关闭重放，保留时间分块。其他分块配置可显式加
 `--block-graph`。不足两个完整批次时直接执行。文件输入的

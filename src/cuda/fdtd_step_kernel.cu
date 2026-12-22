@@ -40,6 +40,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   const bool native = spectrum || small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
   const auto grid = spectrum ? (bic_s ? bic::small : bic::medium) :
                     small ? pillar::small : large ? pillar::large : pillar::medium;
+  const bool pillar_m = native && !small && !large && !spectrum;
   pillar::Rectangle rectangle;
   int plane_threads = 0;
   int native_steps = grid.steps, width = 0, depth = 0;
@@ -99,6 +100,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
         width = positive(++i, 128);
         depth = positive(++i, width/2-1);
         valid = valid && (width == 32 || width == 64 || width == 128 ||
+                          (pillar_m && width == 80) ||
                           (large && (width == 16 || width == 24 || width == 40 || width == 48)));
       } else valid = false;
     }
@@ -119,13 +121,17 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     }
     // An L plane holds four times as many samples as an M plane.
     // Use a thinner slab to leave room for the CPML history in L2.
-    const int default_width = large ? 24 : 64;
-    const int default_depth = large ? 11 : 24;
+    // M has 80x80 samples per layer. Its transverse layout can use 80 layers
+    // per slab, while the depth layout requires a power-of-two width.
+    const bool wide = pillar_m && (!layout_set || planes);
+    const int default_width = large ? 24 : wide ? 80 : 64;
+    const int default_depth = large ? 11 : wide ? 32 : 24;
     if (!uniform && !width && !buffer_set && !small) {
       width = default_width;
       depth = default_depth;
     }
-    if (!graph_set && width == default_width && depth == default_depth && !small)
+    if (!graph_set && !small && ((width == default_width && depth == default_depth) ||
+                                  (pillar_m && width == 64 && depth == 24)))
       block_graph = true;
     if (!layout_set && !small) planes = width;
     if (layout_set && (!width || xl)) {
