@@ -408,9 +408,10 @@ __device__ inline float2 sum_complex_warp(float2 x) {
 
 // 160 x 160 plane: upstream reduces 128 consecutive groups of 200 points.
 // Each warp handles four groups spaced 32 apart, in the second-stage order.
-template<bool Planes, bool Spectrum = false, bool Sampled = false>
+template<bool Planes, bool Spectrum = false, bool Sampled = false, bool Continuous = false>
 __global__ void large_plane_phasor(const float* E, float* ph, const float* phase,
-                                   int z, int nz, int t, const float* omega = nullptr) {
+                                   int z, int nz, int t, const float* omega = nullptr,
+                                    float weight = 1.f, bool inverse = false) {
   float pc, ps;
   if (Spectrum) {
     sincosf(phase[t]*omega[blockIdx.y], &ps, &pc);
@@ -431,8 +432,8 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
       int prev = component ? i*side + prev_periodic(j, side) : prev_periodic(i, side)*side + j;
       float v = Sampled ? field[p] : Planes ? detector_sample(field, z*area+p, z*area+prev, z, nz, area)
                        : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
-      acc.x += v * pc;
-      acc.y += v * ps;
+      acc.x += Continuous ? (v * pc) * weight : v * pc;
+      acc.y += Continuous ? (v * ps) * weight : v * ps;
     }
     acc = sum_complex_warp(acc);
     total.x += acc.x;
@@ -443,17 +444,19 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
   if (warp == 0) {
     total = sum_complex_warp(sums[lane]);
     if (lane == 0) {
-      ph[2*component] += total.x * (1.f / area);
-      ph[2*component+1] += total.y * (1.f / area);
+      const float scale = (inverse ? -1.f : 1.f) / area;
+      ph[2*component] += total.x * scale;
+      ph[2*component+1] += total.y * scale;
     }
   }
 }
 
 // One block per polarization. For 6400 samples the upstream A100 reduction
 // uses 13 warps, strided local sums, then two rounds of warp shuffles.
-template<bool Planes = false, bool Spectrum = false, bool Sampled = false>
+template<bool Planes = false, bool Spectrum = false, bool Sampled = false, bool Continuous = false>
 __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phase,
-                                    int z, int nx, int ny, int nz, int t, const float* omega = nullptr) {
+                                    int z, int nx, int ny, int nz, int t, const float* omega = nullptr,
+                                    float weight = 1.f, bool inverse = false) {
   __shared__ float2 sums[13];
   const int tid = threadIdx.x, component = blockIdx.x;
   const int wave = Spectrum ? blockIdx.y : 0;
@@ -472,8 +475,8 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
     int prev = component ? i*ny + prev_periodic(j, ny) : prev_periodic(i, nx)*ny + j;
     float v = Sampled ? field[p] : Planes ? detector_sample(field, z*nx*ny+p, z*nx*ny+prev, z, nz, nx*ny)
                      : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
-    acc.x += v * pc;
-    acc.y += v * ps;
+    acc.x += Continuous ? (v * pc) * weight : v * pc;
+    acc.y += Continuous ? (v * ps) * weight : v * ps;
   }
   acc = sum_complex_warp(acc);
   if (tid % 32 == 0) sums[tid / 32] = acc;
@@ -481,7 +484,7 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
   if (tid < 32) {
     acc = sum_complex_warp(tid < blockDim.x / 32 ? sums[tid] : make_float2(0, 0));
     if (tid == 0) {
-      float scale = 1.0f / (nx*ny);
+      const float scale = (inverse ? -1.f : 1.f) / (nx*ny);
       ph[2*output] += acc.x * scale;
       ph[2*output+1] += acc.y * scale;
     }

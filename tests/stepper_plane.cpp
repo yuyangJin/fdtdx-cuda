@@ -6,7 +6,7 @@
 using namespace fdtdx_cuda;
 
 int main(int argc, char** argv) {
-  if (argc < 7) return 2;
+  if (argc < 9) return 2;
   CaseData data;
   SourceData src;
   std::string error;
@@ -16,9 +16,12 @@ int main(int argc, char** argv) {
   }
   const auto shape = data.shape;
   const int z = std::stoi(argv[4]);
-  const float dt = std::stof(argv[5]), omega = std::stof(argv[6]);
+  const float dt = std::stof(argv[5]), omega = std::stof(argv[8]);
+  PhasorOptions settings;
+  if (std::string(argv[6])=="pulse") settings.scaling = PhasorScaling::Pulse;
+  settings.inverse = std::stoi(argv[7])!=0;
   std::vector<float> frequencies;
-  for (int i=6; i<argc; ++i) frequencies.push_back(std::stof(argv[i]));
+  for (int i=8; i<argc; ++i) frequencies.push_back(std::stof(argv[i]));
   CudaStepper solver(std::move(data));
   DetectorSpec spec{shape,src.steps,z};
   if (solver.initialize_plane_detector(nullptr,spec,0,omega) ||
@@ -26,7 +29,9 @@ int main(int argc, char** argv) {
   if (solver.initialize_spectrum(nullptr,spec,dt,{}) ||
       solver.initialize_spectrum(nullptr,spec,dt,{omega,-1}) ||
       solver.initialize_spectrum(nullptr,spec,dt,std::vector<float>(65536,omega))) return 1;
-  const bool ok = frequencies.size()==1
+  const bool custom = settings.scaling == PhasorScaling::Continuous || settings.inverse;
+  const bool ok = custom ? solver.initialize_phasor(&src,spec,dt,frequencies,settings,&error)
+      : frequencies.size()==1
       ? solver.initialize_plane_detector(&src,spec,dt,omega,&error)
       : solver.initialize_spectrum(&src,spec,dt,frequencies,&error);
   if (!ok) {

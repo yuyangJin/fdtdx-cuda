@@ -173,7 +173,7 @@ if (!solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error
 没有光源时传入 `nullptr`。可用 `run_sampled` 同时记录其他探测值。
 输出依次为 Ex 实部、Ex 虚部、Ey 实部、Ey 虚部。原有 `initialize`
 仍接受自定义相位表并采用串行求和，两条路径浮点顺序不同。此接口暂不
-支持任意大小截面及连续波缩放。
+支持任意大小截面。连续波请使用下方的 `initialize_phasor`。
 
 ### 同时测量多个频率
 
@@ -196,6 +196,25 @@ if (!solver.initialize_spectrum(&source, spec, dt, frequencies, &error) ||
     !solver.run(0, steps, &error) ||
     !solver.copy_detector_phasor(phasor, &error)) throw std::runtime_error(error);
 ```
+
+### 连续波和反向累加
+
+连续正弦波测量需要消除记录时长对振幅的影响。原版在每个采样点把场值
+乘以复相位，再乘 2/N，最后做空间平均。N 是整个实验计划记录的步数。
+分段调用 `run` 时保持同一个 N。下面的接口默认采用连续波模式。
+
+```cpp
+fdtdx_cuda::PhasorOptions settings;
+settings.inverse = false;
+if (!solver.initialize_phasor(&source, spec, dt, frequencies, settings, &error))
+  throw std::runtime_error(error);
+```
+
+设置 `settings.scaling = fdtdx_cuda::PhasorScaling::Pulse` 可关闭归一化。
+设置 `settings.inverse = true` 从探测器状态中减去每步的贡献。它只改变
+探测器累加的符号，电磁场仍按时间向前推进。`initialize_spectrum` 和
+`initialize_plane_detector` 保持脉冲模式。测试连续波时可给
+`build/benchmark_spectrum` 加上 `--continuous`。
 
 复现实验使用以下命令。
 

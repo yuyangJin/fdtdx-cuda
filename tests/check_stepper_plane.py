@@ -1,17 +1,17 @@
-"""Pulse phasors with time-dependent injection and optional field propagation."""
+"""Pulse and continuous phasors with time-dependent injection and optional field propagation."""
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 from types import SimpleNamespace
 
-from original_m import jax, jnp, np, root
+from original_m import fdtdx, jax, jnp, np, root
 from fdtdx.config import SimulationConfig
 from fdtdx.core.physics.curl import curl_E, curl_H, interpolate_fields
 from fdtdx.objects.detectors.phasor import PhasorDetector
 
 
-def check(n, z, steps, tmp, propagate=False, waves=1):
+def check(n, z, steps, tmp, propagate=False, waves=1, mode="pulse", inverse=False):
     shape = (n,n,7 if propagate else 2)
     seed = 84+n+z
     rng = np.random.default_rng(seed)
@@ -36,6 +36,18 @@ def check(n, z, steps, tmp, propagate=False, waves=1):
                                _angular_frequencies=jnp.asarray(frequencies), scaling_mode="pulse", dtype=jnp.complex64,
                                components=("Ex","Ey"), reduce_volume=True, inverse=False,
                                grid_slice=(slice(None),slice(None),slice(z,z+1)))
+
+    if mode == "continuous" or inverse:
+        config = SimulationConfig(resolution=400e-9/n, time=steps*dt, dtype=jnp.float32, courant_factor=.99)
+        chars = tuple(fdtdx.WaveCharacter(wavelength=float(w)*1e-9)
+                      for w in np.linspace(615.,650.,waves))
+        detector = PhasorDetector(name="plane", wave_characters=chars, components=("Ex","Ey"),
+                                  scaling_mode=mode, exact_interpolation=True, inverse=inverse,
+                                  reduce_volume=True, partial_grid_shape=(n,n,1))
+        detector = detector.place_on_grid(((0,n),(0,n),(z,z+1)),config,jax.random.PRNGKey(seed))
+        assert detector.num_time_steps_recorded == steps
+        frequencies = np.asarray(detector._angular_frequencies)
+        dt = float(np.float32(config.time_step_duration))
 
     @jax.jit
     def update(e, state, t):
@@ -73,15 +85,20 @@ def check(n, z, steps, tmp, propagate=False, waves=1):
     head = struct.pack("3i",*shape)
     case.write_bytes(head+data.tobytes())
     source.write_bytes(head+struct.pack("2i",steps,z)+src.tobytes()+bytes(src.nbytes))
-    subprocess.run([root/"build/stepper_plane",case,source,out,str(z),str(dt),*map(str,frequencies)],check=True)
+    subprocess.run([root/"build/stepper_plane",case,source,out,str(z),str(dt),mode,str(int(inverse)),*map(str,frequencies)],check=True)
     actual = np.fromfile(out,np.complex64).reshape(ref.shape)
     d = np.abs(ref-actual)
-    print(shape,z,seed,steps,waves,"array_equal",np.array_equal(ref,actual),"max_abs",d.max(),
+    print(shape,z,seed,steps,waves,mode,inverse,"array_equal",np.array_equal(ref,actual),"max_abs",d.max(),
           "max_rel",(d/(np.abs(ref)+1e-30)).max(),"nonzero",np.count_nonzero(d))
     assert ref.tobytes() == actual.tobytes(), (ref,actual)
 
 
 with tempfile.TemporaryDirectory() as folder:
+    for side in (40,80,160):
+        for waves in (1,5,351):
+            check(side,3,11,Path(folder),True,waves,"continuous")
+        check(side,1,13,Path(folder),False,2,"continuous",True)
+        check(side,0,19,Path(folder),False,1,"pulse",True)
     for side in (40,80,160):
         for z, steps in ((0,19),(1,67)):
             check(side,z,steps,Path(folder))

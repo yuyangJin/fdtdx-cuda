@@ -23,6 +23,15 @@ struct StepperOptions {
   bool share_spectrum_samples = true;
 };
 
+enum class PhasorScaling { Continuous, Pulse };
+
+struct PhasorOptions {
+  PhasorScaling scaling = PhasorScaling::Continuous;
+  // Subtract each spatial mean from the detector state. This does not
+  // reverse the direction of the FDTD time integrator.
+  bool inverse = false;
+};
+
 // Field detector. Coordinates and extents are in grid cells.
 struct FieldProbe {
   int x = 0, y = 0, z = 0;
@@ -69,6 +78,12 @@ class CudaStepper {
   bool initialize_spectrum(const SourceData* source, const DetectorSpec& detector,
                            float dt, const std::vector<float>& omega,
                            std::string* error = nullptr);
+
+  // Explicit fdtdx phasor settings. Continuous mode normalizes each
+  // complex sample by 2 / detector.steps before spatial averaging.
+  bool initialize_phasor(const SourceData* source, const DetectorSpec& detector,
+                         float dt, const std::vector<float>& omega,
+                         const PhasorOptions& settings, std::string* error = nullptr);
 
   // Advance exactly one E/H pair.  time_step is the zero-based source and
   // detector sample index and must be monotonic for a given run.

@@ -32,7 +32,8 @@ static CaseData fixture(GridShape shape) {
 
 int main(int argc, char** argv) {
   const bool deep = argc==2 && std::string(argv[1])=="--deep";
-  if (argc!=1 && !deep) return 2;
+  const bool continuous = argc==2 && std::string(argv[1])=="--continuous";
+  if (argc!=1 && !deep && !continuous) return 2;
   constexpr int steps = 128;
   for (int side : {40,80,160}) {
     if (deep && side==160) continue;
@@ -59,7 +60,10 @@ int main(int argc, char** argv) {
           const int mode = (trial+pass)%2;
           auto& solver = mode ? shared : direct;
           auto& output = results[mode];
-          check(solver.initialize_spectrum(&src,spec,dt,omega,&error));
+          if (continuous)
+            check(solver.initialize_phasor(&src,spec,dt,omega,{},&error));
+          else
+            check(solver.initialize_spectrum(&src,spec,dt,omega,&error));
           const auto start = Clock::now();
           check(solver.run(0,steps,&error));
           check(solver.copy_detector_phasor(output,&error));
@@ -78,7 +82,7 @@ int main(int argc, char** argv) {
       }
       for (auto& t : wall) std::sort(t.begin(),t.end());
       for (auto& t : gpu) std::sort(t.begin(),t.end());
-      std::cout << "side=" << side << " nz=" << shape.nz << " waves=" << count << " direct_ms=" << wall[0][4]
+      std::cout << "continuous=" << continuous << " side=" << side << " nz=" << shape.nz << " waves=" << count << " direct_ms=" << wall[0][4]
                 << " shared_ms=" << wall[1][4] << " event_ms=" << gpu[0][4] << "/" << gpu[1][4]
                 << " speedup=" << wall[0][4]/wall[1][4] << " byte_equal=1" << std::endl;
     }
