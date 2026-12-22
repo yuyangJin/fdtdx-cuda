@@ -49,7 +49,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=20261221)
     ap.add_argument("--lossless", action="store_true")
-    ap.add_argument("--pattern", choices=("random", "zero", "constant", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid"), default="random")
+    ap.add_argument("--pattern", choices=("random", "zero", "constant", "impulse", "extreme", "checkerboard", "sparse", "ramp", "sinusoid", "subnormal"), default="random")
     ap.add_argument("--output", type=Path, default=Path("tests/data/original_case.bin"))
     ap.add_argument("--expected", type=Path, default=Path("tests/data/original_expected.bin"))
     ap.add_argument("--input", type=Path, help="read the initial state and coefficients from a C++-generated case")
@@ -129,6 +129,18 @@ def main() -> None:
         H = np.stack([-0.4 * co, 0.25 * s, 0.15 * (s - co)]).astype(np.float32)
         psi_E = np.stack([0.005 * s] * 6).astype(np.float32)
         psi_H = np.stack([-0.007 * co] * 6).astype(np.float32)
+    elif args.pattern == "subnormal":
+        # Exercise IEEE-754 minimum positive values and their cancellation.
+        # This case is intentionally separate from ``zero`` because a backend
+        # that flushes subnormals to zero can otherwise pass ordinary tests.
+        E.fill(0); H.fill(0); psi_E.fill(0); psi_H.fill(0)
+        tiny = np.float32(np.nextafter(0.0, 1.0))
+        tiny2 = np.float32(tiny * np.float32(2.0))
+        E[0, 1 % nx, 1 % ny, 1 % nz] = tiny
+        E[0, 2 % nx, 1 % ny, 1 % nz] = tiny2
+        H[1, 1 % nx, 2 % ny, 1 % nz] = -tiny
+        psi_E[2, 2 % nx, 2 % ny, 2 % nz] = tiny
+        psi_H[5, 2 % nx, 2 % ny, 2 % nz] = -tiny2
     alpha = rand(6, 0.01, 0.03)
     kappa = rand(6, 1.0, 1.3)
     sigma = rand(6, 0.001, 0.011)

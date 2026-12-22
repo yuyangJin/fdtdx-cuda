@@ -20,7 +20,7 @@ mkdir -p "${DATA}"
 
 run_case() {
   local name="$1" nx="$2" ny="$3" nz="$4" steps="$5" seed="$6" mode="${7:-}" pattern="${8:-random}"
-    if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != constant_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* && "$name" != checkerboard_* && "$name" != sparse_* && "$name" != ramp_* && "$name" != sinusoid_* ]]; then
+    if [[ "${STRUCTURED_ONLY:-0}" == "1" && "$name" != zero_* && "$name" != constant_* && "$name" != impulse_* && "$name" != extreme_* && "$name" != degenerate_* && "$name" != thin_z_* && "$name" != checkerboard_* && "$name" != sparse_* && "$name" != ramp_* && "$name" != sinusoid_* && "$name" != subnormal_* ]]; then
     return 0
   fi
   "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
@@ -58,6 +58,7 @@ run_case ramp_11x10x9_s3 11 10 9 3 13 "" ramp
 run_case sinusoid_12x9x10_s4 12 9 10 4 14 "" sinusoid
 run_case constant_8x7x9_s3 8 7 9 3 15 "" constant
 run_case degenerate_z_8x7x1_s3 8 7 1 3 16 "" constant
+run_case subnormal_9x8x11_s4 9 8 11 4 17 "" subnormal
 
 # This case starts from a pure C++ generated input.  The expected state is
 # still produced by unmodified fdtdx, so it validates both the binary boundary

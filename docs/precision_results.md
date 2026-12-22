@@ -34,6 +34,7 @@ reference 由未修改的原始 `fdtdx.core.physics.curl.curl_E` 和
 | ramp_11x10x9_s3 | 11×10×9 | 3 | 有损 | bitwise 一致 |
 | sinusoid_12x9x10_s4 | 12×9×10 | 4 | 有损 | bitwise 一致 |
 | constant_8x7x9_s3 | 8×7×9 | 3 | 有损 | bitwise 一致 |
+| subnormal_9x8x11_s4 | 9×8×11 | 4 | 有损 | bitwise 一致（A100） |
 | degenerate_z_8x7x1_s3 | 8×7×1 | 3 | 有损 | bitwise 一致 |
 | cpp_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ 生成 CPML | bitwise 一致 |
 | cpp_source_cpml_7x6x8_s3 | 7×6×8 | 3 | C++ CPML + plane source | bitwise 一致 |
@@ -195,8 +196,53 @@ CPU scan 和 JAX GPU scan trace 做成对比较，并同时报告 trace index、
 `tests/run_scan_backend_matrix.sh`（#105）把这项诊断固化为 octave/A100 入口。
 它会在同一个作业内生成 JAX CPU reference、JAX GPU reference 和 CUDA trace，
 随后调用统一比较器。脚本会检查 Slurm 分区和 GPU 型号，避免在错误节点上产生
-不可比较的结果。由于本轮 octave 节点没有空闲 A100，脚本已完成 shell 语法检查，
-尚未取得新的运行输出。
+不可比较的结果。脚本已完成 shell 语法检查，并在后续资源窗口取得了下面的
+实际 A100 输出。
+
+2026-12-22 在 octave 的 NVIDIA A100 上实际运行了 #105，使用完整 M 网格、128
+步和 trace cell `(17,25,355)`。结果为：
+
+```text
+cpu_vs_cuda array_equal=False max_abs=2.06147287e-14 nonzero=202
+  first_trace_index=89 first_update=90 first_component=4
+gpu_vs_cuda array_equal=False max_abs=2.06147321e-14 nonzero=251
+  first_trace_index=81 first_update=82 first_component=4
+cpu_vs_gpu array_equal=False max_abs=3.38813179e-21 nonzero=242
+  first_trace_index=81 first_update=82 first_component=4
+```
+
+这项运行确认了 #104 的已有结果来自真实 A100，而不是离线文件或 CPU 伪装。
+
+同一 A100 上运行新增的 `subnormal_9x8x11_s4`，z-profile 自动回退到 dense
+CPML，4 步结果与未修改 fdtdx 的 CPU 和 GPU reference 均为：
+
+```text
+E/H/psi_E/psi_H array_equal=True max_abs=0 max_rel=0 nonzero=0
+```
+
+同一资源窗口还重新运行了 `tests/run_detector_precision.sh`，包含 random、zero、
+degenerate grid、sparse CPML 和 detector serial/fast/record 路径，最终输出为：
+
+```text
+detector_precision_passed=true
+```
+
+随后在同一 octave/A100 作业中运行了：
+
+```bash
+STRUCTURED_ONLY=1 bash tests/run_precision_suite.sh
+```
+
+本次结构化 suite 覆盖 subnormal、zero、impulse、extreme、lossless、degenerate
+grid、thin-z、checkerboard、sparse、ramp、sinusoid、C++ source waveform、对象
+API、CUDA Graph、detector 和 M 档 128 步 guard。所有状态数组比较均为
+`array_equal=True max_abs=0 max_rel=0 nonzero=0`，关键汇总输出为：
+
+```text
+detector_precision_passed=true
+m_case_bitwise_equal=true steps=128
+source_guard_passed=true
+```
 
 ## 2026-12-22 纯 C++ setup API
 
