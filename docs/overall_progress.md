@@ -40,6 +40,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | `__restrict__` time-block 指针 | 已提交 `75fcc67` | 完整 precision suite 通过 | 1,000 步约 1.7%，H kernel 寄存器 39 降到 32，无 spill |
 | 双 GPU x/y 偏振并发 | 已验证 | 输出与单卡顺序逐文件一致 | 两偏振工作流 5.37--5.39 s 降到 3.15--3.23 s，约 1.68 倍 |
 | z 域 halo 分解原型 | 当前分支 `9b90bc8` | 双 A100、4 步、E/H 逐位一致 | 已证明通信方案正确，尚未做生产集成和正式 speedup |
+| packed halo transfer | 当前分支 `98288d0` | 逐位结果保持一致 | 将每次 halo 的 3×nx×ny 个分散 copy 改为 GPU pack + 单次 peer copy + unpack。4 步测例的 halo host 时间从 26.6--27.2 ms 降到 0.61--0.63 ms，约 43 倍。该数字只代表通信部分 |
 
 ## 已测试但没有纳入正式代码的方案
 
