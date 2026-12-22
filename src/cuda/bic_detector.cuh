@@ -22,18 +22,6 @@ __global__ void timestamps(float* times, float dt, int first, int steps) {
   if (t < steps) times[t] = float(t+first)*dt;
 }
 
-// One sample per transverse point and component, before either E plane changes.
-template<int Side>
-__global__ void snapshot(const float* field, float* samples, int z, int nz, int local) {
-  constexpr int area = Side*Side;
-  const int p = blockIdx.x*blockDim.x + threadIdx.x, component = blockIdx.y;
-  if (p >= area) return;
-  field += (component*nz+z)*area;
-  const int prev = component ? (p%Side ? p-1 : p+Side-1)
-                             : (p>=Side ? p-Side : p+area-Side);
-  samples[(2*local+component)*area+p] = detector_sample(field,p,prev,z,nz,area);
-}
-
 __global__ void accumulate_steps(const float* partial, float* output, int count) {
   const int q = blockIdx.x*blockDim.x+threadIdx.x;
   if (q >= output_floats) return;

@@ -681,16 +681,20 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
           if (h1>h0) {
+            if constexpr (decltype(layout)::value != 0) {
+              if (batch_spectrum && monitor_z >= h0 && monitor_z < h1) {
+                time_block::update<false,decltype(layout)::value,true><<<region(h0,h1),block,0,stream>>>(
+                    dH,dE,dpH,d_material_id,da,db,dsrc_h,step,grid,h0,h1,c,drecord+2*t*plane);
+                if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
+                continue;
+              }
+            }
             time_block::update<false,decltype(layout)::value><<<region(h0,h1),block,0,stream>>>(
                 dH,dE,dpH,d_material_id,da,db,dsrc_h,step,grid,h0,h1,c);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
-          if (monitor_z >= e0 && monitor_z < e1) {
-            if (batch_spectrum) {
-              const dim3 capture((plane+127)/128,2);
-              if (small) bic::snapshot<40><<<capture,128,0,stream>>>(dE,drecord,monitor_z,nz,t);
-              else bic::snapshot<80><<<capture,128,0,stream>>>(dE,drecord,monitor_z,nz,t);
-            } else measure_plane(step);
+          if (!batch_spectrum && monitor_z >= e0 && monitor_z < e1) {
+            measure_plane(step);
             if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
           }
         }

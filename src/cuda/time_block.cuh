@@ -5,11 +5,11 @@
 namespace time_block {
 // A slab spans the entire periodic xy
 // plane, so it needs no halo exchanges along x and y.
-template<bool Electric, int PlaneSide = 0>
+template<bool Electric, int PlaneSide = 0, bool Sample = false>
 __global__ void update(float* field, const float* opposite, float* psi,
                        const unsigned char* material, const float* a, const float* b,
                        const float* source, int step, pillar::Grid g,
-                       int begin, int end, float c) {
+                       int begin, int end, float c, float* samples = nullptr) {
   constexpr bool Planes = PlaneSide != 0;
   constexpr int row = Planes ? PlaneSide : 1;
   // Plane blocks exactly divide the transverse area, so all lanes share
@@ -34,6 +34,14 @@ __global__ void update(float* field, const float* opposite, float* psi,
   const float u=opposite[q], v=opposite[n+q], w=opposite[2*n+q];
   const float dzv=diff(v,ghost ? 0.f : opposite[n+qz]);
   const float dzu=diff(u,ghost ? 0.f : opposite[qz]);
+  // During the H half-step the neighboring E planes are both read-only.
+  // Use the backward transverse neighbors for the detector, not the
+  // forward differences used by the magnetic curl.
+  if (Sample && k == g.monitor_z) {
+    static_assert(!Sample || (!Electric && Planes));
+    samples[p] = detector_sample(opposite,q,i ? q-row : q+plane-row,k,g.nz,plane);
+    samples[p+plane] = detector_sample(opposite+n,q,j ? q-1 : q+row-1,k,g.nz,plane);
+  }
   const int idx = (Electric ? 2 : 5)*g.nz+k;
   float p1=0.f, p2=0.f;
   if (a[idx] != 0.f) {

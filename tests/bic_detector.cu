@@ -1,4 +1,5 @@
 #include "bic_empty.cuh"
+#include "time_block.cuh"
 
 int main(int argc, char** argv) {
   if (argc != 6) return 2;
@@ -29,21 +30,32 @@ int main(int argc, char** argv) {
   CUDA_OK(cudaGetLastError());
   if (varying) {
     const int depth = side == 40 ? 32 : 24;
-    float *samples, *partial;
+    // Exercise the production H update with two changing E planes. The
+    // zero CPML profile and off-grid source isolate the detector reads.
+    const pillar::Grid grid{side,side,2,0,steps,-1,0,400e-9/side};
+    float *samples, *partial, *h, *profile;
+    CUDA_OK(cudaMalloc(&h,6*area*sizeof(float)));
+    CUDA_OK(cudaMemset(h,0,6*area*sizeof(float)));
+    CUDA_OK(cudaMalloc(&profile,12*sizeof(float)));
+    CUDA_OK(cudaMemset(profile,0,12*sizeof(float)));
     CUDA_OK(cudaMalloc(&samples,2*depth*area*sizeof(float)));
     CUDA_OK(cudaMalloc(&partial,depth*sizeof(result)));
     for (int base=0; base<steps; base+=depth) {
       const int count = std::min(depth,steps-base);
       for (int t=0; t<count; ++t) {
         const float* e = device_e+6*area*(base+t);
-        const dim3 blocks((area+127)/128,2);
-        if (side == 40) bic::snapshot<40><<<blocks,128>>>(e,samples,0,2,t);
-        else bic::snapshot<80><<<blocks,128>>>(e,samples,0,2,t);
+        const dim3 blocks(10,1,2);
+        if (side == 40) time_block::update<false,40,true><<<blocks,160>>>(
+            h,e,nullptr,nullptr,profile,profile,nullptr,t,grid,0,2,.5f,samples+2*area*t);
+        else time_block::update<false,80,true><<<blocks,640>>>(
+            h,e,nullptr,nullptr,profile,profile,nullptr,t,grid,0,2,.5f,samples+2*area*t);
         CUDA_OK(cudaGetLastError());
       }
       if (side == 40) CUDA_OK(bic::finish_batch<40>(samples,partial,out,times,omega,base,count,nullptr));
       else CUDA_OK(bic::finish_batch<80>(samples,partial,out,times,omega,base,count,nullptr));
     }
+    CUDA_OK(cudaFree(h));
+    CUDA_OK(cudaFree(profile));
     CUDA_OK(cudaFree(samples));
     CUDA_OK(cudaFree(partial));
   } else if (layout == "uniform") {
