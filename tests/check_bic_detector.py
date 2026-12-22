@@ -46,7 +46,7 @@ def compare(side, uniform):
         prefix = root/f"build/probe_{side}_{first}_{steps}"
         if uniform:
             prefix = prefix.with_suffix(".uniform")
-        for layout in (("uniform",) if uniform else ("xyz","zxy")):
+        for layout in (("uniform",) if uniform else ("xyz","zxy","g1","g3","g9")):
             subprocess.run([root/"build/bic_detector", str(side), str(first), str(steps),
                             prefix, layout], check=True)
             for label, expected, actual in (

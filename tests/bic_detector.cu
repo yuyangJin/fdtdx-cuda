@@ -4,7 +4,8 @@ int main(int argc, char** argv) {
   if (argc != 6) return 2;
   const int side = std::atoi(argv[1]), first = std::atoi(argv[2]), steps = std::atoi(argv[3]);
   const std::string prefix = argv[4];
-  const bool planes = std::string(argv[5]) == "zxy";
+  const std::string layout(argv[5]);
+  const bool planes = layout != "xyz";
   if ((side != 40 && side != 80) || steps <= 0 || first < 0) return 2;
   const int area = side*side;
   std::vector<float> data(6*area), field(data.size());
@@ -43,9 +44,41 @@ int main(int argc, char** argv) {
     }
     CUDA_OK(cudaFree(trace));
     CUDA_OK(cudaFree(tile));
-  } else for (int t=0;t<steps;++t) {
-    bic::sample(device_e,out,times,omega,0,side,2,t,planes,nullptr);
-    CUDA_OK(cudaGetLastError());
+  } else {
+    cudaStream_t stream;
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    cudaEvent_t start, stop;
+    CUDA_OK(cudaStreamCreate(&stream));
+    CUDA_OK(cudaEventCreate(&start));
+    CUDA_OK(cudaEventCreate(&stop));
+    CUDA_OK(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));
+    for (int t=0; t<steps; ++t) {
+      if (layout == "g1") bic::grouped_sample<1>(device_e,out,times,omega,0,side,2,t,stream);
+      else if (layout == "g3") bic::grouped_sample<3>(device_e,out,times,omega,0,side,2,t,stream);
+      else if (layout == "g9") bic::grouped_sample<9>(device_e,out,times,omega,0,side,2,t,stream);
+      else bic::sample(device_e,out,times,omega,0,side,2,t,planes,stream);
+      CUDA_OK(cudaGetLastError());
+    }
+    CUDA_OK(cudaStreamEndCapture(stream,&graph));
+    CUDA_OK(cudaGraphInstantiate(&exec,graph,nullptr,nullptr,0));
+    const int repeats = steps >= 257 ? 100 : 1;
+    for (int r=0; r<repeats; ++r) CUDA_OK(cudaGraphLaunch(exec,stream));
+    CUDA_OK(cudaEventRecord(start,stream));
+    for (int r=0; r<repeats; ++r) CUDA_OK(cudaGraphLaunch(exec,stream));
+    CUDA_OK(cudaEventRecord(stop,stream));
+    CUDA_OK(cudaEventSynchronize(stop));
+    float ms;
+    CUDA_OK(cudaEventElapsedTime(&ms,start,stop));
+    std::printf("side=%d steps=%d mode=%s us_per_step=%.5f\n",side,steps,argv[5],ms*1000/(steps*repeats));
+    CUDA_OK(cudaMemsetAsync(out,0,sizeof(result),stream));
+    CUDA_OK(cudaGraphLaunch(exec,stream));
+    CUDA_OK(cudaStreamSynchronize(stream));
+    CUDA_OK(cudaGraphExecDestroy(exec));
+    CUDA_OK(cudaGraphDestroy(graph));
+    CUDA_OK(cudaEventDestroy(start));
+    CUDA_OK(cudaEventDestroy(stop));
+    CUDA_OK(cudaStreamDestroy(stream));
   }
   CUDA_OK(cudaMemcpy(result.data(),out,sizeof(result),cudaMemcpyDeviceToHost));
   CUDA_OK(cudaFree(device_e)); CUDA_OK(cudaFree(out)); CUDA_OK(cudaFree(omega)); CUDA_OK(cudaFree(times));

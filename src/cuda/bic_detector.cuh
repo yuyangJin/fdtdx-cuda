@@ -22,6 +22,63 @@ __global__ void timestamps(float* times, float dt, int first, int steps) {
   if (t < steps) times[t] = float(t+first)*dt;
 }
 
+// Each block shares one interpolation across adjacent wavelengths. Keep the
+// original per-lane sequence of multiply/add operations and both shuffle trees.
+template<int Side, int Group>
+__global__ void grouped_plane(const float* field, float* out, const float* times,
+                              const float* omega, int z, int nz, int step) {
+  static_assert(waves % Group == 0);
+  constexpr int area = Side*Side, threads = Side == 40 ? 128 : 416;
+  __shared__ float2 sums[Group][threads/32];
+  const int tid = threadIdx.x, component = blockIdx.x, first = blockIdx.y*Group;
+  field += (component*nz + z)*area;
+  float2 phase[Group], acc[Group] = {};
+  #pragma unroll
+  for (int w=0; w<Group; ++w)
+    sincosf(times[step]*omega[first+w], &phase[w].y, &phase[w].x);
+  #pragma unroll
+  for (int base=0; base<area; base+=threads) {
+    const int p = tid+base;
+    if (p < area) {
+      const int prev = component ? (p%Side ? p-1 : p+Side-1)
+                                 : (p>=Side ? p-Side : p+area-Side);
+      const float v = detector_sample(field,p,prev,z,nz,area);
+      #pragma unroll
+      for (int w=0; w<Group; ++w) {
+        acc[w].x += v*phase[w].x;
+        acc[w].y += v*phase[w].y;
+      }
+    }
+  }
+  #pragma unroll
+  for (int w=0; w<Group; ++w) {
+    const float2 sum = sum_complex_warp(acc[w]);
+    if (tid%32 == 0) sums[w][tid/32] = sum;
+  }
+  __syncthreads();
+  if (tid < 32) {
+    #pragma unroll
+    for (int w=0; w<Group; ++w) {
+      float2 sum = sum_complex_warp(tid < threads/32 ? sums[w][tid] : make_float2(0,0));
+      if (tid == 0) {
+        const int q = 4*(first+w)+2*component;
+        out[q] += sum.x*(1.f/area);
+        out[q+1] += sum.y*(1.f/area);
+      }
+    }
+  }
+}
+
+template<int Group>
+inline void grouped_sample(const float* field, float* out, const float* times, const float* omega,
+                           int z, int side, int nz, int step, cudaStream_t stream) {
+  const dim3 grid(2,waves/Group);
+  if (side == 40)
+    grouped_plane<40,Group><<<grid,128,0,stream>>>(field,out,times,omega,z,nz,step);
+  else
+    grouped_plane<80,Group><<<grid,416,0,stream>>>(field,out,times,omega,z,nz,step);
+}
+
 inline void sample(const float* field, float* out, const float* times, const float* omega,
                    int z, int side, int nz, int step, bool planes, cudaStream_t stream) {
   const dim3 grid(2,waves);

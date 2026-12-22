@@ -30,6 +30,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   const bool bic_s = argc > 1 && !std::strcmp(argv[1],"--bic-s");
   const bool spectrum = bic_s || (argc > 1 && !std::strcmp(argv[1],"--bic-m"));
   bool empty = false, tilt_set = false, uniform = false, full_grid = false;
+  bool scalar_spectrum = false;
   double tilt = 12.;
   const bool small = xl || bic_s || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
@@ -60,6 +61,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       } else if ((option == "--plane-layout" || option == "--depth-layout") && !layout_set) {
         layout_set = true;
         planes = option == "--plane-layout";
+      } else if (spectrum && option == "--scalar-spectrum" && !scalar_spectrum) {
+        scalar_spectrum = true;
       } else if (spectrum && option == "--full-grid" && !full_grid) {
         full_grid = true;
       } else if (spectrum && option == "--empty" && !empty && !tilt_set) {
@@ -92,7 +95,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       } else valid = false;
     }
     if (!valid || (full_grid && !empty) || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty [--full-grid] | --tilt-deg D] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty [--full-grid] | --tilt-deg D] [--scalar-spectrum] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     uniform = empty && !full_grid && !width && !buffer_set && !layout_set && !graph_set;
@@ -580,7 +583,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     return err;
   };
   auto measure_plane = [&](int step) {
-    if (spectrum) bic::sample(dE,dphasor,dphase,d_omega,monitor_z,nx,nz,step,planes,stream);
+    if (spectrum && planes && !scalar_spectrum)
+      bic::grouped_sample<3>(dE,dphasor,dphase,d_omega,monitor_z,nx,nz,step,stream);
+    else if (spectrum) bic::sample(dE,dphasor,dphase,d_omega,monitor_z,nx,nz,step,planes,stream);
     else if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
     else if (nx == 160 && ny == 160) {
       if (planes) large_plane_phasor<true><<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
