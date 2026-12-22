@@ -550,3 +550,23 @@ array_equal=True、max_abs=0、max_rel=0、nonzero=0。
 - 334097，tests/check_large_planes.sh full。L 的 x 偏振 33568 步，
   旧版整网格双缓冲和新默认各三次，六份状态和探测器全部与
   segment_l_33568.bin 一致。
+
+## #63 双介质条的 351 波长探测器
+
+作业 334104、334107，octave A100 PCIe 40GB，nvcc -O3 --fmad=false
+-arch=sm_80。S 与 M 各取相邻两个深度的随机电场，40×40×2、80×80×2，
+种子为 63 + 起始步 + 步数。原版 fdtdx 0.6.2 的 interpolate_fields 和
+PhasorDetector.update 给出参考。按 [x,y,z] 和 [z,x,y] 两种布局分别测试。
+步号 0 和 1 单步，从 0 起 19 步、从 937 起 257 步，另在 S 的第 104800
+步和 M 的第 209700 步起测 17 步。每次先将累计值清零。
+
+20 组角频率（351 个 float32）及 20 组复振幅（351×2 个 complex64）
+分别 array_equal=True、max_abs=0、max_rel=0、nonzero=0，字节完全相同。
+每个频率和分量独占一个线程块，S 每块 128 线程，M 每块 416 线程。
+每个采样点先乘相位再按原版次序相加。测试使用固定电场，未计完整传播时间。
+
+```bash
+source scripts/load_env.sh
+make build/bic_detector
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=32G -c6 python tests/check_bic_detector.py
+```

@@ -443,11 +443,20 @@ __global__ void large_plane_phasor(const float* E, float* ph, const float* phase
 
 // One block per polarization. For 6400 samples the upstream A100 reduction
 // uses 13 warps, strided local sums, then two rounds of warp shuffles.
-template<bool Planes = false>
+template<bool Planes = false, bool Spectrum = false>
 __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phase,
-                                    int z, int nx, int ny, int nz, int t) {
+                                    int z, int nx, int ny, int nz, int t, const float* omega = nullptr) {
   __shared__ float2 sums[13];
   const int tid = threadIdx.x, component = blockIdx.x;
+  const int wave = Spectrum ? blockIdx.y : 0;
+  const int output = 2*wave + component;
+  float pc, ps;
+  if (Spectrum) {
+    sincosf(phase[t]*omega[wave], &ps, &pc);
+  } else {
+    pc = phase[2*t];
+    ps = phase[2*t+1];
+  }
   const float* field = E + component * nx * ny * nz;
   float2 acc = {0, 0};
   for (int p = tid; p < nx*ny; p += blockDim.x) {
@@ -455,8 +464,8 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
     int prev = component ? i*ny + prev_periodic(j, ny) : prev_periodic(i, nx)*ny + j;
     float v = Planes ? detector_sample(field, z*nx*ny+p, z*nx*ny+prev, z, nz, nx*ny)
                      : detector_sample(field, p*nz+z, prev*nz+z, z, nz);
-    acc.x += v * phase[2*t];
-    acc.y += v * phase[2*t+1];
+    acc.x += v * pc;
+    acc.y += v * ps;
   }
   acc = sum_complex_warp(acc);
   if (tid % 32 == 0) sums[tid / 32] = acc;
@@ -465,8 +474,8 @@ __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phas
     acc = sum_complex_warp(tid < blockDim.x / 32 ? sums[tid] : make_float2(0, 0));
     if (tid == 0) {
       float scale = 1.0f / (nx*ny);
-      ph[2*component] += acc.x * scale;
-      ph[2*component+1] += acc.y * scale;
+      ph[2*output] += acc.x * scale;
+      ph[2*output+1] += acc.y * scale;
     }
   }
 }

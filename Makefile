@@ -56,3 +56,6 @@ build/pillar_material: tests/pillar_material.cu src/cuda/pillar.cuh include/fdtd
 
 build/bic_material: tests/bic_material.cu src/cuda/bic.cuh src/cuda/pillar.cuh src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@
+
+build/bic_detector: tests/bic_detector.cu src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
+	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@

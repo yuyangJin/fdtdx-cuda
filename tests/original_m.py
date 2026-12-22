@@ -35,7 +35,7 @@ from common import LAY, S, pillar_fraction
 EPS0, C0 = 8.8541878128e-12, 299_792_458.0
 
 
-def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False, detector_context=False, interval=None):
+def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_probe=False, detector_context=False, interval=None, wavelengths_nm=None):
     wl, P, H = S["wavelength_nm"], S["period_nm"], S["pillar_height_nm"]
     n, k, nsub = S["n_pillar"], S["k_pillar"], S["n_substrate"]
     n1 = int(round(P / dx_nm)); dx = P / n1 * 1e-9; nx = n1 * cells
@@ -73,7 +73,9 @@ def build(dx_nm: float, cells: int, pol: str, *, source_context=False, material_
     slab(fdtdx.UniformPlaneSource(name="src", partial_grid_shape=(None, None, 1), wave_character=wave,
                                   temporal_profile=pulse, direction="-",
                                   fixed_E_polarization_vector=(1, 0, 0) if pol == "x" else (0, 1, 0)), z_src)
-    slab(fdtdx.PhasorDetector(name="ph", partial_grid_shape=(None, None, 1), wave_characters=(wave,),
+    waves = (wave,) if wavelengths_nm is None else tuple(
+        fdtdx.WaveCharacter(wavelength=float(w)*1e-9) for w in wavelengths_nm)
+    slab(fdtdx.PhasorDetector(name="ph", partial_grid_shape=(None, None, 1), wave_characters=waves,
                               components=("Ex", "Ey"), reduce_volume=True, exact_interpolation=True,
                               scaling_mode="pulse", plot=False), z_mon)
     key = jax.random.PRNGKey(0)
