@@ -443,3 +443,21 @@ done
 
 原版分段计时不含恢复和输出，不能与 CUDA 进程时间直接计算加速比。
 所有 GPU 作业均在 octave 的 A100 PCIe 40GB 上执行。
+
+## #57 时间分块
+
+334078 使用随机种子 57 和 157，在 9×8×97 小网格中把非零吸收层历史量
+放在 z 两端和块交界前后，连续推进 3 步，核对未修改 fdtdx 旋度函数组成
+的逐步参考。334076 对比未修改 fdtdx 0.6.2 完整仿真参考，S 双偏振分别用
+32 层 × 15 步和 128 层 × 63 步，XL y 偏振用 64 层 × 7 步，M 双偏振用
+默认 64 层 × 24 步，L x 偏振前 4096 步也测了 64 层 × 24 步。覆盖短尾块、
+最后一个不完整批次、两端吸收层、光源和探测面。所有场与探测器逐字节相等，
+array_equal=True，最大绝对和相对误差、非零差异数均为 0。无效宽度、深度、
+缺参数、双缓冲冲突和超出仿真步数均被拒绝。
+
+```bash
+source scripts/load_env.sh
+make -j2 all build/fdtd_cpp_stepper_smoke && tests/check_pure_cuda_runtime.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=8G tests/check_time_region.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/check_time_blocks.sh
+```

@@ -228,3 +228,19 @@ FDTD_SIZE=l srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/
 ```
 
 [物理示意、并行计算和实测结果](docs/native_grids.html)
+
+### M 网格的时间分块
+
+M 默认沿 z 方向按 64 层分块，每块连续推进最多 24 步。S、XL、L
+保留各自的原更新顺序。可用 `--double-buffer` 回退到整网格双缓冲，
+或用 `--in-place` 选择整网格原地更新。原生介质柱入口可显式指定
+`--time-block 宽度 步数`，宽度取 32、64、128，每块步数为 1 到
+宽度的一半减一，不能同时指定双缓冲。可与 `--steps N` 联用。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pillar-m build/m.bin x --time-block 64 24
+```
+
+[空间分块的物理解释与实测结果](docs/native_grids.html)

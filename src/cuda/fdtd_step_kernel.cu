@@ -4,6 +4,7 @@
 #include "gaussian_plane.cuh"
 #include "pillar.cuh"
 #include "supercell.cuh"
+#include "time_block.cuh"
 int main(int argc, char** argv) {
   bool gaussian = false;
   int src_z = -1;
@@ -22,26 +23,45 @@ int main(int argc, char** argv) {
   const bool small = xl || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
   const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
   const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
-  const bool double_buffer = native && argc == 5 && std::strcmp(argv[4], "--double-buffer") == 0;
-  const bool single_buffer = native && argc == 5 && std::strcmp(argv[4], "--in-place") == 0;
-  // S and periodic XL share the same small working grid. M favors double buffering.
-  const bool in_place = single_buffer || (small && !double_buffer);
   const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
-  int native_steps = grid.steps;
-  const bool prefix = native && argc == 6 && std::strcmp(argv[4], "--steps") == 0;
-  if (prefix) {
-    char* end = nullptr;
-    long value = std::strtol(argv[5], &end, 10);
-    if (*end || value < 1 || value > grid.steps) {
-      std::fprintf(stderr, "expected a step count between 1 and %d\n", grid.steps);
+  int native_steps = grid.steps, width = 0, depth = 0;
+  bool in_place = small;
+  if (native) {
+    bool valid = argc >= 4 && (!std::strcmp(argv[3], "x") || !std::strcmp(argv[3], "y"));
+    bool buffer_set = false, steps_set = false;
+    auto positive = [&](int index, int limit) {
+      char* end = nullptr;
+      long value = std::strtol(argv[index], &end, 10);
+      valid = valid && !*end && value >= 1 && value <= limit;
+      return valid ? static_cast<int>(value) : 0;
+    };
+    for (int i = 4; valid && i < argc; ++i) {
+      const std::string option(argv[i]);
+      if ((option == "--in-place" || option == "--double-buffer") && !buffer_set) {
+        in_place = option == "--in-place";
+        buffer_set = true;
+      } else if (option == "--steps" && !steps_set && i+1 < argc) {
+        native_steps = positive(++i, grid.steps);
+        steps_set = true;
+      } else if (option == "--time-block" && !width && i+2 < argc) {
+        width = positive(++i, 128);
+        depth = positive(++i, width/2-1);
+        valid = valid && (width == 32 || width == 64 || width == 128);
+      } else valid = false;
+    }
+    if (!valid || (width && buffer_set && !in_place)) {
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place] [--steps N] [--time-block width depth]\n", argv[0]);
       return 1;
     }
-    native_steps = static_cast<int>(value);
-  }
-  if (native) {
-    if ((argc != 4 && !prefix && !double_buffer && !single_buffer) || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place|--steps N]\n", argv[0]);
-      return 1;
+    // The M working set fits L2 in 64-plane slabs. Smaller grids and
+    // the large transverse plane of L favor the original schedules.
+    if (!width && !buffer_set && !small && !large) {
+      width = 64;
+      depth = 24;
+    }
+    if (width) {
+      in_place = true;
+      std::fprintf(stderr, "time_block_width=%d depth=%d\n", width, depth);
     }
     positional = {argv[1], argv[2]};
     gaussian = material_first = plane_detector = true;
@@ -461,7 +481,48 @@ int main(int argc, char** argv) {
     cudaGraphDestroy(graph);
     return err;
   };
-  if (cuda_graph) {
+  auto measure_plane = [&](int step) {
+    if (xl) supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,step);
+    else if (nx == 160 && ny == 160)
+      large_plane_phasor<<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,step);
+    else
+      plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,step);
+  };
+  if (width) {
+    // At local step t the E slab shifts down t planes. H shifts down
+    // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
+    // Keep the two monitored planes in a single slab throughout the batch.
+    const int first_cut = (monitor_z + width/2) % width;
+    const dim3 block(width, threads/width);
+    auto region = [&](int lo, int hi) {
+      return dim3(ny/block.y, nx, (hi-lo+width-1)/width);
+    };
+    for (int base=0; base<steps; base+=depth) {
+      const int count = std::min(depth,steps-base);
+      for (int left=first_cut-width; left<nz; left+=width) {
+        const int right = left+width;
+        for (int t=0; t<count; ++t) {
+          const int step = base+t;
+          const int e0=std::max(0,left-t), e1=right>=nz ? nz : right-t;
+          const int h0=std::max(0,left-t-1), h1=right>=nz ? nz : right-t-1;
+          if (e1>e0) {
+            time_block::update<true><<<region(e0,e1),block,0,stream>>>(
+                dE,dH,dpE,d_material_id,da,db,dsrc_e,step,grid,e0,e1,c);
+            CUDA_OK(cudaGetLastError());
+          }
+          if (h1>h0) {
+            time_block::update<false><<<region(h0,h1),block,0,stream>>>(
+                dH,dE,dpH,d_material_id,da,db,dsrc_h,step,grid,h0,h1,c);
+            CUDA_OK(cudaGetLastError());
+          }
+          if (monitor_z >= e0 && monitor_z < e1) {
+            measure_plane(step);
+            CUDA_OK(cudaGetLastError());
+          }
+        }
+      }
+    }
+  } else if (cuda_graph) {
     if (steps / 2 > 0) CUDA_OK(capture_graph(2, &graph_pair_exec));
     if (steps % 2 != 0) CUDA_OK(capture_graph(1, &graph_tail_exec));
     std::fprintf(stderr, "cuda_graph=enabled pair_launches=%d tail=%d\n", steps / 2, steps % 2);
@@ -486,13 +547,8 @@ int main(int argc, char** argv) {
       return 1;
     }
     if (have_detector) {
-      if (xl) {
-        supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,it);
-      } else if (plane_detector && nx == 160 && ny == 160) {
-        large_plane_phasor<<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,it);
-      } else if (plane_detector) {
-        // The 40 x 40 reduction uses four warps per polarization.
-        plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+      if (plane_detector) {
+        measure_plane(it);
       } else if (fast_detector) {
         // Keep the detector's float32 accumulation order identical to the
         // reference detector. A parallel reduction changes rounding and

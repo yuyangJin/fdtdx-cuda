@@ -4,20 +4,23 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–55</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–57</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
-<tr><td>S · 10 nm，8392 步</td><td>27.935 秒</td><td>1.213 秒</td><td>23.03 倍</td></tr>
-<tr><td>M · 5 nm，16784 步</td><td>80.341 秒</td><td>5.464 秒</td><td>14.70 倍</td></tr></table>
-<p>作业 334062，x 偏振。原版各一次，包含 Python 启动、安装包完整性检查、建模、即时编译、计算和本地输出。CUDA 可执行文件已预编译，各测三次取中位数。每次结果与原版逐字节相同。S 的 CUDA 耗时从 0.846 到 1.744 秒，受启动和文件系统波动影响大。这些数字不能用于预测程序常驻内存后的速度。</p>
+<tr><td>S · 10 nm，8392 步</td><td>23.874 秒</td><td>0.599 秒</td><td>39.86 倍</td></tr>
+<tr><td>M · 5 nm，16784 步</td><td>70.677 秒</td><td>4.506 秒</td><td>15.69 倍</td></tr></table>
+<p>作业 334079，x 偏振。原版各一次，包含 Python 启动、安装包完整性检查、建模、即时编译、计算和本地输出。CUDA 可执行文件已预编译，各测三次取中位数。每次结果与原版逐字节相同。S 的 CUDA 耗时从 0.598 到 0.786 秒，受启动和文件系统波动影响大。这些数字不能用于预测程序常驻内存后的速度。</p>
+<p>原版 S 的 23.874 秒中，即时编译占 2.422 秒，仿真执行占 3.159 秒。原版 M 的 70.677 秒中，两者分别为 2.434 秒和 49.182 秒。余下时间包含环境加载、建模、完整性检查和输出。S 本轮保留了原来的算法，前后两次测试倍数的变化不能归功于分块。</p>
 <h2>每项改动能省多久？</h2>
 <div class="scroll"><table>
 <tr><th>对同一根柱子做的改动</th><th>粗网格 S</th><th>中网格 M</th></tr>
 <tr><td>直接覆盖已经用完的旧场值</td><td>0.717 → 0.692 秒</td><td>5.479 → 5.620 秒</td></tr>
 <tr><td>省去上传全零数组和重复下载结果</td><td>0.684 → 0.670 秒</td><td>5.477 → 5.144 秒</td></tr>
 <tr><td>让相邻线程一起读取边界吸收系数</td><td>0.670 → 0.590 秒</td><td>5.153 → 5.072 秒</td></tr>
+<tr><td>沿 x 方向分块，每次推进一步（未采用）</td><td>—</td><td>5.153 → 5.518 秒</td></tr>
+<tr><td>沿 z 方向分块，每次最多推进 24 步</td><td>保留原策略</td><td>5.153 → 4.569 秒</td></tr>
 </table></div>
-<p>每格都是<strong>从启动到写出全部结果</strong>的耗时。同一行在同一张卡上交替运行两个 CUDA 版本，每个版本取三次中位数。不同批次有波动，不能把各行的百分比直接相加。第一项使 M 变慢，因此 M 后续保留两份场数组。</p>
+<p>每格都是<strong>从启动到写出全部结果</strong>的耗时。同一行在同一张卡上交替运行两个 CUDA 版本，每个版本取三次中位数。不同批次有波动，不能把各行的百分比直接相加。第一项使 M 变慢，因此单步版本保留两份场数组。最后一项将分块与原地更新结合，成为 M 的新默认策略。</p>
 <p>更细的 L 网格能描述更小的空间变化。它的计算量是 M 的 16 倍。这里的目标是确保移植后与原版得到相同的每一个数值。物理模型本身的误差需要用网格收敛实验另行判断。</p>
 <h2>先看仿真的物理问题</h2>
 <figure><div class="scroll"><svg viewBox="0 0 960 432" role="img" aria-label="介质柱的纵截面与横截面，标出入射平面、上下吸收层、基底和探测面">
@@ -60,6 +63,26 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <p><b>#50 场数组。</b>当每个线程读完自己的旧电场，就能写回同一位置。场和吸收层历史量从每格 144 字节减到 72 字节。M 若显存紧张可选 <code>--in-place</code>，代价见表首行。</p>
 <p><b>#51 数据传输。</b>入射前整片空间没有波，GPU 可以直接清零。M 的最终场有 276.48 MB。以前一次上传、两次下载共 829.44 MB，现在只下载一次，分块写入输出文件。</p>
 <p><b>#52 吸收层。</b>网格沿高度连续存放。32 个相邻线程负责 32 个深度，通常需要不同的衰减系数。常量内存擅长把同一值发给整组线程，读取多个地址时需要分批处理。改成从全局内存连续读取后，GPU 可以合并请求。S 的完整耗时缩短了 11.9%，M 缩短了 1.6%。</p>
+<h2>为什么分块后，磁场要比电场少推进一层？</h2>
+<p>沿光传播的 z 方向，把 600 层切成每块约 64 层。先在一块上连续推进最多 24 步，尽可能让下一步直接用到 GPU 缓存里的数据。下图只放大了两块交界附近的 8 层。每格代表一整张 80 × 80 的横截面。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 354" role="img" aria-label="两个相邻计算块的分界在电场更新后退一层，使磁场需要的两个电场值已就绪">
+<defs><pattern id="planes" width="72" height="40" patternUnits="userSpaceOnUse"><rect width="72" height="40" fill="none" stroke="white" stroke-width="3"/></pattern></defs>
+<text x="143" y="28" font-weight="bold">深度 z 逐层增加 →</text>
+<g text-anchor="middle">
+<text x="180" y="65">218</text><text x="252" y="65">219</text><text x="324" y="65">220</text><text x="396" y="65">221</text><text x="468" y="65">222</text><text x="540" y="65">223</text><text x="612" y="65">224</text><text x="684" y="65">225</text>
+</g>
+<rect x="144" y="80" width="576" height="160" fill="#cadcec"/>
+<path d="M144 80H504V120H432V200H360V240H144Z" fill="#08736f"/>
+<rect x="144" y="80" width="576" height="160" fill="url(#planes)"/>
+<text x="18" y="107">第 1 步 电场</text><text x="18" y="147">第 1 步 磁场</text>
+<text x="18" y="187">第 2 步 电场</text><text x="18" y="227">第 2 步 磁场</text>
+<g fill="white" text-anchor="middle"><text x="396" y="106">E</text><text x="468" y="106">E</text><text x="396" y="146">H</text></g>
+<path d="M396 112V128L468 112" fill="none" stroke="#ffce64" stroke-width="3"/>
+<text x="744" y="107">H(221) 要读</text><text x="744" y="136">E(221) 和 E(222)</text>
+<rect x="144" y="263" width="18" height="18" fill="#08736f"/><text x="176" y="279">先算的块</text><rect x="329" y="263" width="18" height="18" fill="#cadcec"/><text x="361" y="279">随后算的块</text>
+<text x="144" y="324">下一步 E(221) 需要 H(220)、H(221)，这两层已经就绪。</text>
+</svg></div><figcaption>最右一层 H(222) 还需要下一块的 E(223)，所以等到下一块再更新。探测面读取相邻两层电场，分块时让这两层始终处于同一块内。</figcaption></figure>
+<p>在 M 中，64 层的电场和磁场共约 9.8 MB。在 L 中，同样厚度的数据增至约 39.3 MB，接近 A100 的 40 MB 二级缓存容量，还需要空间存放吸收层历史量。L 测试中分块变慢，因此仅 M 默认使用该方法。</p>
 <h2>高分辨率 L 的精度如何检查？</h2>
 <p>160 × 160 × 1200 的网格有 3072 万个点。光源位置在第 874 层，探测面位于第 382 层，均从 0 开始计数。探测器把 25,600 个采样值按 128 组、每组 200 点累加。改变加法顺序会引入舍入差异，因此 CUDA 保留原版的分组和加法顺序。</p>
 <p>原版 fdtdx 0.6.2 仅执行仿真就需要约 759 秒，超过单次作业的 600 秒时限。先用 S 验证跨作业续算，随后用 L 的第 4096 步检查全部 18 个场分量及探测器。x 偏振的 2,211,840,028 字节全部一致。随后又核对了 x 偏振第 18,832 步、y 偏振第 16,784 步，以及两个偏振在第 33,568 步的全部场和探测器输出。所有结果均逐字节一致。</p>
@@ -72,5 +95,5 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <p>一个 C++ 程序可以在同一张 GPU 上创建两份仿真。以前第二份仿真会覆盖第一份的材料表和吸收层系数。例如把柱子的逆介电常数从 0.5 换成 0.25 后，第一份仿真也会使用新值。仅过三步，磁场的最大绝对误差就达到 0.345。</p>
 <p>现在每份仿真都单独保存这些数据。测试同时改变了材料、边界、对象创建顺序和 GPU 指令的提交方式。两个网格共 32 份状态，修复后全部逐字节一致。这里用原版的旋度计算函数逐步验证，范围限于这三步。</p>
 <h2>距离 50 倍还有多远？</h2>
-<p>M 的原版进程耗时 80.341 秒。按相同启动口径，50 倍要求 CUDA 在 1.607 秒内写完结果。现在每步都要从显存读取电场和磁场。如果每个半步都从显存读回旧值，按每点每步约 84 字节估计，光搬运约 5.4 TB 数据就需要约 3.5 秒。下一步值得试验在片上缓存保留相邻时间步的数据。这个估计依赖缓存假设，详细推算见<a href="performance_baseline.md">带宽分析</a>。</p>
+<p>M 的原版进程耗时 70.677 秒。按相同启动口径，50 倍要求 CUDA 在 1.414 秒内写完结果。现在每步都要从显存读取电场和磁场。如果每个半步都从显存读回旧值，按每点每步约 84 字节估计，光搬运约 5.4 TB 数据就需要约 3.5 秒。下一步值得试验在片上缓存保留相邻时间步的数据。这个估计依赖缓存假设，详细推算见<a href="performance_baseline.md">带宽分析</a>。</p>
 </html>
