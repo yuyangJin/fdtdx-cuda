@@ -1465,3 +1465,53 @@ case 的初始 E/H 替换为随机 float32、保留 CPML 和材料 profile 的 1
 
 这项优化目前只计入 propagation-only kernel 结果。source、detector 和完整
 端到端模式仍走原有 kernel，不能把 1.316× 外推到所有 fdtdx 工作负载。
+
+## #113 · generic time-block 接入均匀平面 source
+
+generic time-block 现在接受 source 文件中每个时间步在整个 `x-y` 平面上相同的
+三分量 source。程序启动时逐元素检查这个条件，并把原来的
+`steps × 3 × nx × ny` 数据压缩成 `steps × 3`。点 source 或平面内不均匀的
+source 会明确报错，不会静默使用错误的简化路径。
+
+使用 `fdtd_M_full_case.bin` 和 `fdtd_M_full_source.bin` 的 128 步测试，与未修改
+fdtdx 的 GPU reference 比较，`E/H/psi_E/psi_H` 都是
+`array_equal=True`，最大绝对误差和非零差异数均为 0。
+
+source 模式暂时不支持 detector、checkpoint 和 trace。source 运行在短批次上
+保持直接 kernel launch，避免把 source 时间索引固定在 graph 中。
+
+## #114 · source 时间索引的 CUDA Graph 重放
+
+为避免 source 模式逐时间步重新提交 kernel，新增 device-resident batch base。
+Graph 只捕获批次内的局部时间索引，每次 replay 通过一个异步标量拷贝更新批次
+起始步。这样 source 数据仍按正确的全局时间步读取，且不改变任何 E/H/CPML
+浮点运算顺序。
+
+在同一 M 输入、16,784 步、A100 上的一次测量如下。数值是 kernel event 时间，
+不包含文件读写。
+
+| 路径 | kernel 时间 | 相对普通 source 路径 |
+|---|---:|---:|
+| 普通 kernel + source | 4.361551 s | 1.000× |
+| generic time-block 64/40 + source graph | 3.381465 s | **1.290×** |
+
+该 source 路径的 128 步逐字节精度测试已通过。这个数字是单次测量，正式性能
+比较仍应使用重复测量脚本。detector 和非均匀 source 尚未接入 generic path。
+
+## #112 参数扫描补充
+
+在当前 M 输入上重复扫描 generic time-block 的 batch depth。width 固定为 64，
+16,784 步，A100，kernel event 时间如下。
+
+| depth | kernel 时间 |
+|---:|---:|
+| 16 | 3.324960 s |
+| 24 | 3.244490 s |
+| 32 | 3.235977 s |
+| 40 | **3.232402 s** |
+| 48 | 3.245626 s |
+| 64 | 3.285653 s |
+
+当前测量表明 `width=64 depth≈40` 比原先记录的 64/64 更适合作为 M 规模的
+实验参数。这个参数尚未改成隐式默认值，运行命令仍需显式写出，避免把针对单个
+输入的调参结果误用于其他网格。
