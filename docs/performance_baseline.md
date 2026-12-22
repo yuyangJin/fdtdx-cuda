@@ -1433,3 +1433,35 @@ CUDA event 测量如下。
 7.1597 s 和 7.1088 s，主机文件与 detector 归约噪声大于这次差异，因此只把
 约 1.16% 的 kernel 提升计入正式结果，不把这一次 wall time 差异写成端到端
 加速。
+
+## #112 · 普通 M 网格的显式 z-slab 时间分块
+
+在已有 native pillar 时间分块的基础上，增加了显式 CLI 实验入口
+`--generic-time-block width depth`。它保持现有 component-major、z-contiguous
+状态布局，把 z 方向切成 slab，并在每个 slab 内连续推进多个时间步。相邻
+slab 的范围按时间步向外扩展一层，保证 E/H 的 z 依赖。传播-only 模式使用
+CUDA Graph 重放时间批次，减少每个 E/H kernel 的提交开销。
+
+当前入口有意保持为显式选项，限制为满足以下条件的输入。
+
+- 已验证的 z-only CPML profile
+- `invk=1`、`inv_mu=1`、`sigma_e=sigma_h=0`
+- 各向同性材料系数
+- 初始 CPML history 为零
+- 暂不带 source、detector、checkpoint 或 trace
+
+在同一 octave A100 上，完整 `80×80×600` M case、16,784 步、无 source 和
+ detector，`width=64 depth=64` 的三次 CUDA event 结果如下。
+
+| 路径 | 三次 kernel 时间 | 平均 | 相对普通路径 |
+|---|---:|---:|---:|
+| 普通 E/H kernel（默认） | 4.339931 / 4.322641 / 4.322669 s | 4.328414 s | 1.000× |
+| generic time-block 64/64 | 3.286309 / 3.292359 / 3.283378 s | 3.287349 s | **1.316×** |
+
+精度方面，16、128 和 1024 步均使用未修改 fdtdx 的 GPU reference 验证，
+`E/H/psi_E/psi_H` 均 `array_equal=True`，最大绝对误差为 0。另一个把 M
+case 的初始 E/H 替换为随机 float32、保留 CPML 和材料 profile 的 128 步
+测例也逐字节一致。
+
+这项优化目前只计入 propagation-only kernel 结果。source、detector 和完整
+端到端模式仍走原有 kernel，不能把 1.316× 外推到所有 fdtdx 工作负载。

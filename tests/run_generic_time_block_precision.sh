@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "${ROOT}/scripts/load_env.sh"
+if [[ "${SLURM_JOB_PARTITION:-}" != "octave" ]]; then
+  echo "run_generic_time_block_precision: submit this test in octave" >&2
+  exit 2
+fi
+if ! nvidia-smi --query-gpu=name --format=csv,noheader | head -n1 | grep -q A100; then
+  echo "run_generic_time_block_precision: expected A100" >&2
+  exit 2
+fi
+
+BASE="/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling"
+BIN="${ROOT}/build/fdtd_step_kernel"
+PY="${CONDA_PREFIX}/bin/python"
+STEPS="${GENERIC_TIME_BLOCK_STEPS:-16}"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/fdtdx-generic-time-block.XXXXXX")"
+trap 'rm -rf "${tmp}"' EXIT
+
+FDTD_REFERENCE_PLATFORM=cuda "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
+  --input "${BASE}/fdtd_M_full_case.bin" \
+  --profile "${BASE}/fdtd_M_profile_gpu.npz" --steps "${STEPS}" \
+  --output "${tmp}/roundtrip.bin" --expected "${tmp}/reference.bin"
+
+"${BIN}" "${BASE}/fdtd_M_full_case.bin" "${tmp}/cuda.bin" "${STEPS}" \
+  --generic-time-block 64 64 >/dev/null
+"${PY}" "${ROOT}/tests/compare_state.py" \
+  "${tmp}/reference.bin" "${tmp}/cuda.bin"
+echo "generic_time_block_precision_passed=true steps=${STEPS} width=64 depth=64"

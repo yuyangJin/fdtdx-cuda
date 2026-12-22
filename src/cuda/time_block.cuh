@@ -5,7 +5,7 @@
 namespace time_block {
 // A slab spans the entire periodic xy
 // plane, so it needs no halo exchanges along x and y.
-template<bool Electric, int PlaneSide = 0, bool Sample = false>
+template<bool Electric, int PlaneSide = 0, bool Sample = false, bool MaterialFirst = true>
 __global__ void update(float* field, const float* opposite, float* psi,
                        const unsigned char* material, const float* a, const float* b,
                        const float* source, int step, pillar::Grid g,
@@ -53,9 +53,11 @@ __global__ void update(float* field, const float* opposite, float* psi,
   const float cx=(diff(w,opposite[2*n+qy])+0.f)-(dzv+p1);
   const float cy=(dzu+p2)-(diff(w,opposite[2*n+qx])+0.f);
   const float cz=(diff(v,opposite[n+qx])+0.f)-(diff(u,opposite[qy])+0.f);
-  const float scale = Electric ? c*c_inv_eps_values[material[q]] : c;
+  const float eps_inv = Electric ? c_inv_eps_values[material[q]] : 1.0f;
   auto advance = [&](float old, float curl, int component) {
-    float value = Electric ? old + scale*curl : old - scale*curl;
+    float value = Electric
+        ? (MaterialFirst ? old + (c*eps_inv)*curl : old + (c*curl)*eps_inv)
+        : old - c*curl;
     if (k == g.source_z) value += source[3*step+component];
     return value;
   };

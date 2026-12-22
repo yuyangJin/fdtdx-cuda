@@ -30,6 +30,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   // opt-out keeps the pre-optimization shared-memory path available for A/B
   // measurements and rollback.
   bool warp_z_neighbors = true;
+  int generic_time_block_width = 0, generic_time_block_depth = 0;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -194,6 +195,12 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     else if (std::strcmp(argv[ai], "--material-first") == 0) material_first = true;
     else if (std::strcmp(argv[ai], "--warp-z-neighbors") == 0) warp_z_neighbors = true;
     else if (std::strcmp(argv[ai], "--no-warp-z-neighbors") == 0) warp_z_neighbors = false;
+    else if (std::strcmp(argv[ai], "--generic-time-block") == 0 && ai + 2 < argc && !generic_time_block_width) {
+      generic_time_block_width = std::atoi(argv[++ai]);
+      generic_time_block_depth = std::atoi(argv[++ai]);
+      if (generic_time_block_width != 32 && generic_time_block_width != 64 && generic_time_block_width != 128 ||
+          generic_time_block_depth < 1 || generic_time_block_depth > 128) return 1;
+    }
     else if (std::strcmp(argv[ai], "--dense-psi") == 0) sparse_psi = false;
     else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
     else if (std::strcmp(argv[ai], "--no-z-profile") == 0) z_profile = false;
@@ -226,7 +233,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector + record_detector + plane_detector > 1) ||
       (!native && (plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--warp-z-neighbors|--no-warp-z-neighbors] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--warp-z-neighbors|--no-warp-z-neighbors] [--generic-time-block width depth] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = native ? native_steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -262,7 +269,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   std::vector<unsigned char> material_ids;
   float material_values[256] = {};
   int material_count = 0;
-  float *profiles = nullptr;
+  float *profiles = nullptr, *generic_profiles = nullptr;
   if (native) {
     const auto values = pillar::Rectangle::inverse_permittivities();
     CUDA_OK(cudaMemcpyToSymbol(c_inv_eps_values, values.data(), values.size()*nf));
@@ -342,6 +349,15 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       std::fprintf(stderr, "z_profile=verified nz=%d\n", nz);
     }
     }
+  }
+  if (generic_time_block_width) {
+    if (native || !z_profile || generic_time_block_depth < 1 ||
+        generic_time_block_depth > 128 || (128 % generic_time_block_width) != 0 ||
+        (ny % (128 / generic_time_block_width)) != 0) {
+      std::fprintf(stderr, "--generic-time-block requires a non-native z-profile grid with compatible ny\n");
+      return 1;
+    }
+    if (generic_time_block_width > nz) generic_time_block_width = nz;
   }
   int pml = 0; bool any_active = false; int first_inactive = -1; bool active_after_gap = false;
   for (int k=0; !native && k<nz/2; ++k) {
@@ -434,6 +450,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     phase = std::move(detector.phase);
     have_detector=true;
   }
+  if (generic_time_block_width &&
+      (gaussian || positional.size() >= 4 || have_detector || !checkpoint_prefix.empty() || trace_enabled)) {
+    std::fprintf(stderr, "--generic-time-block currently supports propagation-only cases without source, detector, checkpoint, or trace\n");
+    return 1;
+  }
   float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
   unsigned char* d_material_id = nullptr;
   float *dEo,*dHo,*dpEo,*dpHo;
@@ -448,6 +469,11 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     dik=die=dim=dse=dsh=nullptr;
   } else {
     CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
+    if (generic_time_block_width) {
+      CUDA_OK(cudaMalloc(&generic_profiles, 12ull*nz*nf));
+      CUDA_OK(cudaMemcpy(generic_profiles, a_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
+      CUDA_OK(cudaMemcpy(generic_profiles + 6ull*nz, b_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
+    }
   }
   if (in_place) {
     dEo=dE; dHo=dH; dpEo=dpE; dpHo=dpH;
@@ -466,6 +492,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     CUDA_OK(cudaMemset(dpHo, 0, 2*field_bytes));
   }
   std::fprintf(stderr, "psi_storage=%s\n", sparse_psi ? "sparse_updates" : "dense_updates");
+  if (generic_time_block_width && !sparse_psi) {
+    std::fprintf(stderr, "--generic-time-block requires zero initial CPML history\n");
+    return 1;
+  }
   auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
   if (native) {
     // The incident pulse is injected during stepping. All fields start at +0.
@@ -770,6 +800,61 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // No capture for short runs. A final partial batch uses the untouched tail.
     for (; base<steps; base+=depth)
       CUDA_OK(enqueue_batch(base,std::min(depth,steps-base)));
+  } else if (generic_time_block_width) {
+    // Experimental generic z-slab time blocking. The state remains in the
+    // established component-major, z-contiguous layout. Each slab advances
+    // through the requested temporal batch before the next slab, and the
+    // overlap in e0/e1 and h0/h1 supplies the one-plane dependency halo.
+    const int slab_width = generic_time_block_width;
+    const int batch_depth = generic_time_block_depth;
+    const pillar::Grid generic_grid{nx, ny, nz, 0, steps, -1, -1, 0.0};
+    const dim3 block(slab_width, 128 / slab_width);
+    const dim3 grid_xy(ny / block.y, nx);
+    auto enqueue_time_batch = [&](int base, int count) -> cudaError_t {
+      for (int left = 0; left < nz; left += slab_width) {
+        const int right = std::min(nz, left + slab_width);
+        for (int local_t = 0; local_t < count; ++local_t) {
+          const int step = base + local_t;
+          const int e0 = std::max(0, left - step);
+          const int e1 = right == nz ? nz : std::min(nz, right - step);
+          const int h0 = std::max(0, left - step - 1);
+          const int h1 = right == nz ? nz : std::min(nz, right - step - 1);
+          if (e1 > e0) {
+            const dim3 launch(grid_xy.x, grid_xy.y, (e1-e0+slab_width-1)/slab_width);
+            time_block::update<true, 0, false, false><<<launch,block,0,stream>>>(
+                dE,dH,dpE,d_material_id,generic_profiles,generic_profiles+6*nz,
+                nullptr,step,generic_grid,e0,e1,c);
+            if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
+          }
+          if (h1 > h0) {
+            const dim3 launch(grid_xy.x, grid_xy.y, (h1-h0+slab_width-1)/slab_width);
+            time_block::update<false, 0, false, false><<<launch,block,0,stream>>>(
+                dH,dE,dpH,d_material_id,generic_profiles,generic_profiles+6*nz,
+                nullptr,step,generic_grid,h0,h1,c);
+            if (auto err = cudaGetLastError(); err != cudaSuccess) return err;
+          }
+        }
+      }
+      return cudaSuccess;
+    };
+    cudaGraphExec_t time_graph = nullptr;
+    if (steps >= 2 * batch_depth) {
+      cudaGraph_t graph = nullptr;
+      CUDA_OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+      CUDA_OK(enqueue_time_batch(0, batch_depth));
+      CUDA_OK(cudaStreamEndCapture(stream, &graph));
+      CUDA_OK(cudaGraphInstantiate(&time_graph, graph, nullptr, nullptr, 0));
+      CUDA_OK(cudaGraphDestroy(graph));
+      int base = 0;
+      for (; base + batch_depth <= steps; base += batch_depth)
+        CUDA_OK(cudaGraphLaunch(time_graph, stream));
+      if (base < steps) CUDA_OK(enqueue_time_batch(base, steps-base));
+    } else {
+      CUDA_OK(enqueue_time_batch(0, steps));
+    }
+    CUDA_OK(cudaStreamSynchronize(stream));
+    if (time_graph) CUDA_OK(cudaGraphExecDestroy(time_graph));
+    std::fprintf(stderr, "generic_time_block=enabled width=%d depth=%d\n", slab_width, batch_depth);
   } else if (cuda_graph) {
     if (steps / 2 > 0) CUDA_OK(capture_graph(2, &graph_pair_exec));
     if (steps % 2 != 0) CUDA_OK(capture_graph(1, &graph_tail_exec));
@@ -926,7 +1011,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (batch_exec != nullptr) cudaGraphExecDestroy(batch_exec);
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
-  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+  cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); cudaFree(generic_profiles); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
 }
 
 static int run_pillar_response(int argc, char** argv, const char* mode) {
