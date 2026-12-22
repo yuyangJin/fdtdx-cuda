@@ -10,6 +10,27 @@
 无 register spill。后续如果管理员开放计数器权限，可以在相同复现命令上补充
 Nsight 指标，而无需改变代码或精度基线。
 
+## time-block 指针别名声明（分支 `feat#127-restrict-time-block`）
+
+`time_block::update` 的 field、opposite、CPML、材料和 source 数组在运行时由
+不同的 CUDA allocation 提供，彼此不会别名。为此给 kernel 参数增加
+`__restrict__`，只改变编译器的内存别名信息，不改变数组内容、差分顺序或
+浮点表达式。
+
+在同一 `octave` A100、同一 M 输入和 `nvcc -O3 --fmad=false -arch=sm_80` 下，
+1,000 步稳定 kernel 时间从 `0.15098/0.15097 s` 降到
+`0.14845/0.14830 s`，约 **1.7%**。完整 16,784 步的两次测量为：
+
+| 版本 | kernel 时间 | wall time |
+|---|---:|---:|
+| 无 restrict | 2.49514 s | 2.98 s |
+| restrict | 2.46051 s | 2.94 s |
+| restrict | 2.47351 s | 2.96 s |
+
+`ptxas -v` 显示 native H time-block kernel 从 39 个寄存器降为 32 个寄存器，
+两版本均无 spill。128 步 M 状态和 phasor 使用 `cmp` 逐文件比较通过，generic
+time-block、warp-z 和纯 C++/CUDA 检查也通过。
+
 ## 双 GPU 偏振并发
 
 M 规模的 x 偏振和 y 偏振是两个彼此独立的 FDTD 仿真。`--dual-gpu` 将它们

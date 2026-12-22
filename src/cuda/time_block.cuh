@@ -7,11 +7,12 @@ namespace time_block {
 // plane, so it needs no halo exchanges along x and y.
 template<bool Electric, int PlaneSide = 0, bool Sample = false, bool MaterialFirst = true,
          bool HasSource = true>
-__global__ void update(float* field, const float* opposite, float* psi,
-                       const unsigned char* material, const float* a, const float* b,
-                       const float* source, int step, pillar::Grid g,
-                       int begin, int end, float c, float* samples = nullptr,
-                       const int* step_base = nullptr) {
+__global__ void update(float* __restrict__ field, const float* __restrict__ opposite,
+                       float* __restrict__ psi, const unsigned char* __restrict__ material,
+                       const float* __restrict__ a, const float* __restrict__ b,
+                       const float* __restrict__ source, int step, pillar::Grid g,
+                       int begin, int end, float c, float* __restrict__ samples = nullptr,
+                       const int* __restrict__ step_base = nullptr) {
   constexpr bool Planes = PlaneSide != 0;
   constexpr int row = Planes ? PlaneSide : 1;
   // Plane blocks exactly divide the transverse area, so all lanes share
