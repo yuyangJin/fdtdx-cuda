@@ -214,8 +214,9 @@ int main(int argc, char** argv) {
   int device_count=0; check(cudaGetDeviceCount(&device_count),"get device count"); if(device_count<2){std::fprintf(stderr,"requires two GPUs\n");return 3;}
   const int source_z=has_source?source.source_z:-1;
   const int source_bytes=has_source?steps*3*plane*sizeof(float):0;
-  std::vector<float> src_e,src_h;
-  if(has_source){src_e.assign(source.source_e.begin(),source.source_e.begin()+steps*3*plane);src_h.assign(source.source_h.begin(),source.source_h.begin()+steps*3*plane);}
+  const std::vector<float> empty_source;
+  const std::vector<float>& src_e=has_source?source.source_e:empty_source;
+  const std::vector<float>& src_h=has_source?source.source_h:empty_source;
   const int split=nz/2; Part parts[2];
   allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes,source_z);
   allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z);
