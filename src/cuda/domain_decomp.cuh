@@ -31,6 +31,20 @@ __global__ void unpack_z_plane(const float* __restrict__ packed,
   field[(component * plane + p) * nz_local + k] = packed[q];
 }
 
+template<int Components>
+__global__ void restore_interleaved_components(const float* __restrict__ in,
+                                               float* __restrict__ out,
+                                               int plane, int nz) {
+  const int n = plane * nz;
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  if (q >= Components * n) return;
+  const int component = q / n;
+  const int r = q - component * n;
+  const int p = r / nz;
+  const int k = r - p * nz;
+  out[q] = in[Components * (k * plane + p) + component];
+}
+
 // Plane-major local layout used by the communication prototype. Each cell is
 // stored as [Ex,Ey,Ez] or [Hx,Hy,Hz], and cells in one z plane are contiguous.
 // This makes one halo plane a contiguous 3*nx*ny float transfer.

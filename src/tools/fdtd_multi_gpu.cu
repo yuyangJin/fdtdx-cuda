@@ -171,18 +171,6 @@ void synchronize(Part& a, Part& b) {
   check(cudaSetDevice(b.device), "sync GPU1"); check(cudaStreamSynchronize(b.stream), "sync stream 1");
 }
 
-void gather(const Part& p, const float* field, int nz, std::vector<float>& out) {
-  check(cudaSetDevice(p.device), "set gather device");
-  std::vector<float> local(3*p.plane*p.local_nz);
-  check(cudaMemcpy(local.data(),field,local.size()*sizeof(float),cudaMemcpyDeviceToHost), "read field");
-  for (int lk=1; lk<=p.owned; ++lk) {
-    const int gk=p.offset+lk-1;
-    for (int pp=0; pp<p.plane; ++pp)
-      for (int comp=0; comp<3; ++comp)
-        out[(comp*p.plane+pp)*nz+gk]=local[3*(lk*p.plane+pp)+comp];
-  }
-}
-
 void destroy(Part& p) {
   check(cudaSetDevice(p.device), "set destroy device");
   cudaFree(p.e); cudaFree(p.h); cudaFree(p.pe); cudaFree(p.ph);
@@ -197,6 +185,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   const std::string case_path=argv[1], output_path=argv[2];
+  const auto program_start = std::chrono::steady_clock::now();
   const int steps=std::atoi(argv[3]);
   if (steps <= 0) return 1;
   const std::string source_path=argc==5?argv[4]:std::string();
@@ -232,6 +221,7 @@ int main(int argc, char** argv) {
   allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
+  const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   double e_stage_ms = 0.0, h_stage_ms = 0.0;
   const auto loop_start = std::chrono::steady_clock::now();
   for(int step=0;step<steps;++step){
@@ -250,11 +240,43 @@ int main(int argc, char** argv) {
   }
   const double loop_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - loop_start).count();
   fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
-  gather(parts[0],parts[0].e,nz,output.E); gather(parts[1],parts[1].e,nz,output.E);
-  gather(parts[0],parts[0].h,nz,output.H); gather(parts[1],parts[1].h,nz,output.H);
-  auto gather_psi=[&](const Part& p,const float* field,std::vector<float>& out){check(cudaSetDevice(p.device),"set psi gather device");std::vector<float> local(6*p.plane*p.local_nz);check(cudaMemcpy(local.data(),field,local.size()*sizeof(float),cudaMemcpyDeviceToHost),"read psi");for(int lk=1;lk<=p.owned;++lk){int gk=p.offset+lk-1;for(int pp=0;pp<p.plane;++pp)for(int comp=0;comp<6;++comp)out[(comp*p.plane+pp)*nz+gk]=local[6*(lk*p.plane+pp)+comp];}};
-  gather_psi(parts[0],parts[0].pe,output.psi_E); gather_psi(parts[1],parts[1].pe,output.psi_E); gather_psi(parts[0],parts[0].ph,output.psi_H); gather_psi(parts[1],parts[1].ph,output.psi_H);
+  float *full_e=nullptr,*full_h=nullptr,*full_pe=nullptr,*full_ph=nullptr;
+  check(cudaSetDevice(0), "set gather GPU");
+  check(cudaMalloc(&full_e, static_cast<size_t>(3*n)*sizeof(float)), "alloc gathered E");
+  check(cudaMalloc(&full_h, static_cast<size_t>(3*n)*sizeof(float)), "alloc gathered H");
+  check(cudaMalloc(&full_pe, static_cast<size_t>(6*n)*sizeof(float)), "alloc gathered psi E");
+  check(cudaMalloc(&full_ph, static_cast<size_t>(6*n)*sizeof(float)), "alloc gathered psi H");
+  auto gather_to_gpu0=[&](const Part& p, const float* local, float* full, int components) {
+    const size_t bytes=static_cast<size_t>(components*p.plane*p.owned)*sizeof(float);
+    const size_t local_offset=static_cast<size_t>(components*p.plane);
+    const size_t full_offset=static_cast<size_t>(components*p.plane*p.offset);
+    if (p.device == 0) check(cudaMemcpy(full+full_offset,local+local_offset,bytes,cudaMemcpyDeviceToDevice),"copy local gather");
+    else check(cudaMemcpyPeer(full+full_offset,0,local+local_offset,p.device,bytes),"peer gather");
+  };
+  gather_to_gpu0(parts[0],parts[0].e,full_e,3); gather_to_gpu0(parts[1],parts[1].e,full_e,3);
+  gather_to_gpu0(parts[0],parts[0].h,full_h,3); gather_to_gpu0(parts[1],parts[1].h,full_h,3);
+  gather_to_gpu0(parts[0],parts[0].pe,full_pe,6); gather_to_gpu0(parts[1],parts[1].pe,full_pe,6);
+  gather_to_gpu0(parts[0],parts[0].ph,full_ph,6); gather_to_gpu0(parts[1],parts[1].ph,full_ph,6);
+  float *out_e=nullptr,*out_h=nullptr,*out_pe=nullptr,*out_ph=nullptr;
+  check(cudaMalloc(&out_e,static_cast<size_t>(3*n)*sizeof(float)),"alloc output E");
+  check(cudaMalloc(&out_h,static_cast<size_t>(3*n)*sizeof(float)),"alloc output H");
+  check(cudaMalloc(&out_pe,static_cast<size_t>(6*n)*sizeof(float)),"alloc output psi E");
+  check(cudaMalloc(&out_ph,static_cast<size_t>(6*n)*sizeof(float)),"alloc output psi H");
+  const int restore_blocks3=(3*n+255)/256, restore_blocks6=(6*n+255)/256;
+  domain_decomp::restore_interleaved_components<3><<<restore_blocks3,256>>>(full_e,out_e,plane,nz);
+  domain_decomp::restore_interleaved_components<3><<<restore_blocks3,256>>>(full_h,out_h,plane,nz);
+  domain_decomp::restore_interleaved_components<6><<<restore_blocks6,256>>>(full_pe,out_pe,plane,nz);
+  domain_decomp::restore_interleaved_components<6><<<restore_blocks6,256>>>(full_ph,out_ph,plane,nz);
+  check(cudaGetLastError(),"launch output restore"); check(cudaDeviceSynchronize(),"sync output restore");
+  check(cudaMemcpy(output.E.data(),out_e,output.E.size()*sizeof(float),cudaMemcpyDeviceToHost),"read output E");
+  check(cudaMemcpy(output.H.data(),out_h,output.H.size()*sizeof(float),cudaMemcpyDeviceToHost),"read output H");
+  check(cudaMemcpy(output.psi_E.data(),out_pe,output.psi_E.size()*sizeof(float),cudaMemcpyDeviceToHost),"read output psi E");
+  check(cudaMemcpy(output.psi_H.data(),out_ph,output.psi_H.size()*sizeof(float),cudaMemcpyDeviceToHost),"read output psi H");
+  cudaFree(full_e); cudaFree(full_h); cudaFree(full_pe); cudaFree(full_ph);
+  cudaFree(out_e); cudaFree(out_h); cudaFree(out_pe); cudaFree(out_ph);
+  const double output_start_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s loop_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",loop_ms,e_stage_ms,h_stage_ms);
+  const double total_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
