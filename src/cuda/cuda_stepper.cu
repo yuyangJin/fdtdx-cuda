@@ -83,6 +83,11 @@ struct CudaStepper::Impl {
   bool plane_detector = false;
   std::optional<FieldProbe> phasor_region;
   size_t phasor_values = 4;
+  struct ReductionPass {
+    unsigned count, width, groups;
+  };
+  std::vector<ReductionPass> phasor_passes;
+  float2* partial_phasor = nullptr;
   bool inverse = false;
   float weight = 1.f;
   std::vector<bool> detector_active;
@@ -133,6 +138,9 @@ struct CudaStepper::Impl {
     cudaFree(dim); cudaFree(dse); cudaFree(dsh);
     cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo);
     cudaFree(d_material_id); cudaFree(dsrc_e); cudaFree(dsrc_h);
+    phasor_passes.clear();
+    cudaFree(partial_phasor);
+    partial_phasor = nullptr;
     cudaFree(spectrum_samples);
     spectrum_samples = nullptr;
     cudaFree(domega);
@@ -342,8 +350,23 @@ struct CudaStepper::Impl {
                            (shape.nx == 160 && frequencies >= 32);
         size_t samples = options.share_spectrum_samples && share ? 2*plane : 0;
         if (phasor_region) {
-          samples = cell_count(phasor_region->extent)*__builtin_popcount(phasor_region->components);
+          const size_t channels = __builtin_popcount(phasor_region->components);
+          const unsigned cells = cell_count(phasor_region->extent);
+          samples = cells*channels;
           phasor_values = 2*samples;
+          if (phasor_region->reduce_volume && cells > 1) {
+            phasor_values = 2*channels;
+            size_t scratch = 0;
+            for (unsigned count=cells; count>1;) {
+              const unsigned width = probe::row_width(count);
+              const unsigned groups = (count+width-1)/width;
+              if (groups > 1) scratch += groups*channels*frequencies;
+              phasor_passes.push_back({count,width,groups});
+              count = groups;
+            }
+            if (scratch && !cuda_fail(cudaMalloc(&partial_phasor,scratch*sizeof(float2)),
+                                      "allocate complex partials",error)) return false;
+          }
         }
         phasor_values *= frequencies;
         if (samples && !cuda_fail(cudaMalloc(&spectrum_samples,samples*sizeof(float)),
@@ -471,7 +494,7 @@ struct CudaStepper::Impl {
     if (has_source) source = *source_data;
     if (has_detector) detector = *detector_data;
     if (!validate_case(error)) return false;
-    if (region && (!valid_region(*region) || region->components > 63 || region->reduce_volume))
+    if (region && (!valid_region(*region) || region->components > 63))
       return fail(error, "invalid spatial phasor region or component mask");
     if (!configure_profile()) return false;
     configure_pml();
@@ -533,6 +556,38 @@ struct CudaStepper::Impl {
     else launch_plane<Continuous,false,false>(z,t);
   }
 
+  bool measure_region(int step, std::string* error) {
+    FieldProbe region = *phasor_region;
+    region.reduce_volume = false;  // always multiply by phase before averaging
+    const size_t cells = cell_count(region.extent);
+    const unsigned channels = __builtin_popcount(region.components);
+    if (!enqueue_sample(region,cells,spectrum_samples,error)) return false;
+    auto* state = reinterpret_cast<float2*>(dphasor);
+    if (phasor_passes.empty()) {
+      const size_t values = cells*channels;
+      probe::accumulate_phasor<<<dim3((values+255)/256,frequencies),256,0,stream>>>(
+          spectrum_samples,values,state,dphase,domega,step,weight,inverse);
+      return cuda_fail(cudaGetLastError(), "record spatial phasors",error);
+    }
+    float2* next = partial_phasor;
+    const float2* previous = nullptr;
+    for (const auto& pass : phasor_passes) {
+      const dim3 grid(pass.groups,frequencies,channels);
+      const unsigned threads = 32*((pass.width+511)/512);
+      float2* output = pass.groups == 1 ? state : next;
+      if (previous)
+        probe::phasor_rows<false><<<grid,threads,0,stream>>>(nullptr,previous,output,
+            pass.count,pass.width,1.f/float(cells),nullptr,nullptr,step,weight,inverse);
+      else
+        probe::phasor_rows<true><<<grid,threads,0,stream>>>(spectrum_samples,nullptr,output,
+            pass.count,pass.width,1.f/float(cells),dphase,domega,step,weight,inverse);
+      if (!cuda_fail(cudaGetLastError(), "reduce spatial phasors",error)) return false;
+      previous = output;
+      if (pass.groups > 1) next += size_t(pass.groups)*frequencies*channels;
+    }
+    return true;
+  }
+
   bool launch_step(int time_step, std::string* error) {
     if (!is_initialized) return fail(error, "CUDA stepper is not initialized");
     if (time_step != step_index) return fail(error, "time_step must equal the next step index");
@@ -550,13 +605,7 @@ struct CudaStepper::Impl {
     if (has_detector && (detector_active.empty() || detector_active[time_step])) {
       const int z = detector.monitor_z;
       if (phasor_region) {
-        const size_t count = cell_count(phasor_region->extent);
-        if (!enqueue_sample(*phasor_region,count,spectrum_samples,error)) return false;
-        const size_t values = count*__builtin_popcount(phasor_region->components);
-        const dim3 grid((values+255)/256,frequencies);
-        probe::accumulate_phasor<<<grid,256,0,stream>>>(
-            spectrum_samples,values,reinterpret_cast<float2*>(dphasor),dphase,domega,
-            time_step,weight,inverse);
+        if (!measure_region(time_step,error)) return false;
       } else if (plane_detector) {
         if (spectrum_samples) {
           sample_spectrum<<<(plane+255)/256,256,0,stream>>>(dE,spectrum_samples,z,shape.nx,shape.nz);

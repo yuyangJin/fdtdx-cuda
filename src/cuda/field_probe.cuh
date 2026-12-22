@@ -168,5 +168,57 @@ __global__ void reduce_rows(const float* in, float* out, size_t n, unsigned widt
   }
   if (!t) out[size_t(blockIdx.y)*gridDim.x + blockIdx.x] = blockIdx.y < means ? v*scale : v;
 }
+// Complex64 reductions on A100 use one point per lane per iteration.
+// Apply the phase and continuous-wave normalization before the first sum.
+// Subsequent passes only sum partials. Division occurs once at the root.
+template<bool First>
+__global__ void phasor_rows(const float* samples, const float2* partial, float2* output,
+                            size_t count, unsigned width, float scale, const float* phase,
+                            const float* omega, int step, float weight, bool inverse) {
+  const unsigned lane = threadIdx.x;
+  const unsigned wave = blockIdx.y, channel = blockIdx.z;
+  const size_t row = size_t(wave)*gridDim.z+channel;
+  const size_t first = size_t(blockIdx.x)*width;
+  const unsigned length = count-first < width ? unsigned(count-first) : width;
+  const bool serial = width < 32 && (width & (width-1));
+  if (serial && lane) return;
+  float c = 0, s = 0;
+  if (First) {
+    if (omega) sincosf(phase[step]*omega[wave], &s, &c);
+    else {
+      c = phase[2*step];
+      s = phase[2*step+1];
+    }
+  }
+  float2 sum = {0,0};
+  for (unsigned i=lane; i<length; i+=serial ? 1 : blockDim.x) {
+    if (First) {
+      const float value = samples[channel*count+first+i];
+      sum.x += (value*c)*weight;
+      sum.y += (value*s)*weight;
+    } else {
+      const float2 v = partial[row*count+first+i];
+      sum.x += v.x;
+      sum.y += v.y;
+    }
+  }
+  if (!serial) {
+    sum = sum_complex_warp(sum);
+    if (blockDim.x > 32) {
+      __shared__ float2 sums[32];
+      if (!(lane%32)) sums[lane/32] = sum;
+      __syncthreads();
+      if (lane >= 32) return;
+      sum = sum_complex_warp(lane < blockDim.x/32 ? sums[lane] : make_float2(0,0));
+    }
+  }
+  if (lane) return;
+  if (gridDim.x > 1) output[row*gridDim.x+blockIdx.x] = sum;
+  else {
+    const float factor = inverse ? -scale : scale;
+    output[row].x += sum.x*factor;
+    output[row].y += sum.y*factor;
+  }
+}
 } // namespace probe
 } // namespace fdtdx_cuda

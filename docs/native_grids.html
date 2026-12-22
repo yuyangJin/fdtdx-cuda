@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–88</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–90</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <h2>总览 · 同一个任务值得用两张 A100 吗？（#76）</h2>
 <table><tr><th>双偏振完整任务</th><th>原版单卡</th><th>CUDA 单卡</th><th>CUDA 双卡</th><th>建议</th></tr>
@@ -149,6 +149,25 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <circle cx="810" cy="177.00" r="4" fill="#98adbe"/><text x="810" y="214" text-anchor="middle">12</text>
 <text x="455" y="254" text-anchor="middle">绿色区域包含首尾时刻。五个绿色采样点参与计算，灰色点只更新电磁场。</text>
 </svg></div><figcaption>连续波模式下，每个采样点的电场值乘以对应时刻的复相位，再乘以 2/5。脉冲模式省去 2/5。切换到反向累加时，从探测器状态减去每步的贡献。图中数值用于解释采样规则。</figcaption></figure>
+<h3>两个位置都有强信号，平均场为什么可能为零？</h3>
+<p>现在可以在一片区域中记录电场和磁场的六个分量。逐点模式保留每个位置的振幅和相位。区域平均模式先把同一频率的复数相加，再除以点数。下图的两个位置振幅相同，振动方向始终相反。</p>
+<figure><div class="scroll"><svg viewBox="0 0 940 272" role="img" aria-label="两条相差半个周期的电场波形，其复振幅在复平面上大小相等方向相反">
+<defs><marker id="tip90" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="10" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#006a63"/></marker></defs>
+<text x="65" y="30">同一频率的电场随时间变化</text>
+<text x="580" y="30">同一分量在两点的复振幅</text>
+<path d="M45 131H465M58 49V214M568 131H888M728 49V214" stroke="#7e96ab"/>
+<path d="M58 131C92 35 126 35 160 131S228 227 262 131S330 35 364 131S432 227 466 131" fill="none" stroke="#006a63" stroke-width="4"/>
+<path d="M58 131C92 227 126 227 160 131S228 35 262 131S330 227 364 131S432 35 466 131" fill="none" stroke="#b44617" stroke-width="4"/>
+<path d="M728 131V56" stroke="#006a63" stroke-width="4" marker-end="url(#tip90)"/>
+<path d="M728 131V206" stroke="#b44617" stroke-width="4" marker-end="url(#arrow84)"/>
+<circle cx="728" cy="131" r="6" fill="#18314a"/>
+<g fill="#006a63"><text x="128" y="58">A 点</text><text x="746" y="67">A 点</text></g>
+<g fill="#b44617"><text x="128" y="218">B 点</text><text x="746" y="205">B 点</text></g>
+<text x="404" y="158">时间</text><text x="620" y="118">平均值</text>
+<text x="100" y="258">任一时刻，两个电场值正负相反</text>
+<text x="571" y="258">两个箭头之和为零，局部场仍然存在</text>
+</svg></div><figcaption>示意波形。这里求的是场的复振幅平均，能量密度需要另行计算。</figcaption></figure>
+<p>在 160×160×17 网格上记录一个 160×160 平面、六个分量、32 个频率。逐点输出 39321600 字节，128 步用时 21.46 毫秒。只返回区域平均值时输出 1536 字节，用时 12.36 毫秒。两者提供的信息量不同，应根据想观察的物理量选择。</p>
 <h3>测 351 个波长，每一步要读几次探测面？</h3>
 <p>同一束脉冲包含多个频率。某一时刻的电场由仿真给出，所有频率看到的电场都相同。各频率的相位指针旋转速度不同。以前每个频率都重新插值电场，现在先计算一份电场，所有频率共用。每个频率仍按原来的顺序求和。</p>
 <figure><div class="scroll"><svg viewBox="0 0 940 292" role="img" aria-label="左图为探测位置附近的四个电场值，右图为同一时刻三种波长的复相位">

@@ -271,14 +271,22 @@ if (!solver.initialize_field_phasor(nullptr,box,steps,dt,frequencies,settings,&e
     !solver.copy_detector_phasor(phasor,&error)) throw std::runtime_error(error);
 ```
 
-每个复数由两个 float 组成，输出按 [频率, 所选分量, x, y, z, 实部或虚部]
+每个复数由两个 float 组成，逐点输出按 [频率, 所选分量, x, y, z, 实部或虚部]
 排列。设 F 为频率数、C 为分量数、N 为区域点数，设备累加器与主机结果
 各需 8FCN 字节。设备另用 4CN 字节存一帧，所有频率共用。原始交错场
 可用 `box.exact_interpolation = false` 选择。能量和能流掩码不适用于此接口。
 
+只关心区域平均场时，在初始化前指定 `box.reduce_volume = true`。
+此时按 [频率, 所选分量, 实部或虚部] 返回 8FC 字节。每个记录时刻先把
+各处的场乘相位与归一化系数，再对复数取空间平均并累加。不能先对
+每个点的振幅取绝对值，反相的波在复数平均时会相互抵消。大区域的分组
+部分和保存在 GPU，不回传中间结果。
+
 ```bash
 source scripts/load_env.sh
 make build/spatial_phasor build/benchmark_spectrum
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_volume_phasor.py
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum --average
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=24G python tests/check_spatial_phasor.py
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum --spatial
 ```

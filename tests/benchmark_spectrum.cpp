@@ -30,13 +30,14 @@ static CaseData fixture(GridShape shape) {
   return data;
 }
 
-static void spatial_benchmark() {
+static void spatial_benchmark(bool reduce) {
   constexpr int steps = 128;
   for (int side : {40,80,160}) {
     const GridShape shape{side,side,17};
     CudaStepper solver(fixture(shape));
     const double dt = .99*400e-9/side/(299792458.*std::sqrt(3.));
     FieldProbe region{0,0,7,{side,side,1}};
+    region.reduce_volume = reduce;
     for (int waves : {1,5,32}) {
       std::vector<float> omega(waves), result;
       for (int i=0; i<waves; ++i)
@@ -51,7 +52,7 @@ static void spatial_benchmark() {
           throw std::runtime_error(error);
         const auto stop = Clock::now();
         const double seconds = solver.kernel_seconds(&error);
-        if (seconds<=0 || result.size()!=12*omega.size()*side*side)
+        if (seconds<=0 || result.size()!=12*omega.size()*(reduce ? 1 : side*side))
           throw std::runtime_error("invalid spatial phasor output or timing");
         for (float v : result)
           if (!std::isfinite(v)) throw std::runtime_error("nonfinite spatial phasor");
@@ -69,8 +70,8 @@ static void spatial_benchmark() {
 }
 
 int main(int argc, char** argv) {
-  if (argc==2 && std::string(argv[1])=="--spatial") {
-    spatial_benchmark();
+  if (argc==2 && (std::string(argv[1])=="--spatial" || std::string(argv[1])=="--average")) {
+    spatial_benchmark(std::string(argv[1])=="--average");
     return 0;
   }
   const bool deep = argc==2 && std::string(argv[1])=="--deep";

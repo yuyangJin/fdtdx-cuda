@@ -89,7 +89,8 @@ class CudaStepper {
                          const PhasorOptions& settings, std::string* error = nullptr);
 
   // Store complex amplitudes at each cell of an arbitrary subvolume.
-  // Only the six E/H bits are valid. Use reduce_volume=false.
+  // Only the six E/H bits are valid. reduce_volume averages complex
+  // contributions over space before accumulating them in time.
   bool initialize_field_phasor(const SourceData* source, const FieldProbe& region,
                                int steps, double dt, const std::vector<float>& omega,
                                const PhasorOptions& settings, std::string* error = nullptr);
@@ -119,6 +120,7 @@ class CudaStepper {
   // Return four floats per frequency in the order Re(Ex), Im(Ex),
   // Re(Ey), Im(Ey) for the XY plane API. For initialize_field_phasor the
   // layout is [frequency, selected component, x, y, z, real/imaginary].
+  // With reduce_volume=true the three spatial dimensions are omitted.
   bool copy_detector_phasor(std::vector<float>& output,
                             std::string* error = nullptr) const;
 
