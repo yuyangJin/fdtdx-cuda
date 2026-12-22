@@ -1379,3 +1379,24 @@ wall time 为 8.34、8.08、8.06 s，平均约 8.16 s，相对原 fast 路径约
 A100 回归输出为 `detector_clock_guard_passed=true`。纯 CUDA runtime 检查和
 detector precision suite 也通过，未重新声明性能提升。此前 #101 的 M 规模结果
 仍保持约 1.22× 端到端加速。
+
+## #107 · 完整状态精度 runner 与 scan 后端诊断
+
+新增 `tests/run_full_source_state_precision.sh`，使用原始保存的
+`fdtd_M_profile_gpu.npz` 作为输入，避免从 `a/b/invk` 反推 CPML profile 时引入
+参考值差异。1024 步完整状态运行中，CPU reference、CUDA reference 和 CUDA
+输出的 `E/H/psi_E/psi_H` 均 `array_equal=True`，最大绝对误差、最大相对误差和
+非零差异数均为 0。逐前缀检查的 1、2、4、8、16、32、64、128 和 256 步也全部
+逐字节一致。新增的最小正 subnormal、双倍 subnormal、负 subnormal 和 CPML
+subnormal 测例同样通过。
+
+另外新增 `tests/compare_scan_backends.py` 与
+`tests/run_scan_backend_matrix.sh`，专门区分未修改 fdtdx 的 CPU `lax.scan`、GPU
+`lax.scan` 和 CUDA trace。128 步诊断中，GPU scan 在第 82 次更新附近首先出现
+差异，CPU scan 和 CUDA 在第 90 次更新附近才出现差异，说明早期差异来自 JAX
+CPU/GPU scan 后端的浮点执行路径。完整 16,784 步 JAX scan 仍不能宣称与 CUDA
+逐字节一致，不能用 1024 步 eager 结果替代这一结论。
+
+在同一 octave A100 上对 `--fmad=false` 和临时 `--fmad=true` binary 做了 128 步
+对照。两者相对 GPU scan 都有非零差异，`fmad=true` 也没有恢复 bitwise 结果，
+因此没有纳入正式代码。正式精度构建继续使用 `nvcc -O3 --fmad=false -arch=sm_80`。
