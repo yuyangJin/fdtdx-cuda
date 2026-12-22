@@ -83,6 +83,7 @@ struct CudaStepper::Impl {
   bool plane_detector = false;
   bool inverse = false;
   float weight = 1.f;
+  std::vector<bool> detector_active;
   bool is_initialized = false;
   int step_index = 0;
   std::vector<float> a_profile;
@@ -435,16 +436,25 @@ struct CudaStepper::Impl {
   }
 
   bool setup(std::string* error, const SourceData* source_data,
-             const DetectorData* detector_data, float dt = 0,
+             const DetectorData* detector_data, double dt = 0,
              const std::vector<float>* omega = nullptr,
              const PhasorOptions* settings = nullptr) {
     release();
     plane_detector = omega != nullptr;
     inverse = settings && settings->inverse;
     weight = 1.f;
-    if (settings && settings->scaling == PhasorScaling::Continuous) {
-      if (detector_data->steps <= 0) return fail(error, "continuous detector needs samples");
-      weight = float(2.0 / detector_data->steps);
+    detector_active.clear();
+    if (settings) {
+      int recorded = detector_data->steps;
+      if (recorded <= 0 || recorded > std::numeric_limits<int>::max()/2)
+        return fail(error, "invalid phasor step count");
+      if (settings->recording) {
+        if (!settings->recording->calculate_on_list(recorded,dt,detector_active,error)) return false;
+        recorded = int(std::count(detector_active.begin(),detector_active.end(),true));
+      }
+      // A disabled detector retains its initial all-zero output.
+      if (settings->scaling == PhasorScaling::Continuous && recorded)
+        weight = float(2.0 / recorded);
     }
     has_source = source_data != nullptr;
     has_detector = detector_data != nullptr;
@@ -524,7 +534,7 @@ struct CudaStepper::Impl {
     status = enqueue_h(dE, dpH, dH, dHo, dpHo, time_step);
     if (!cuda_fail(status, "launch H kernel", error)) return false;
     std::swap(dH, dHo); std::swap(dpH, dpHo);
-    if (has_detector) {
+    if (has_detector && (detector_active.empty() || detector_active[time_step])) {
       const int z = detector.monitor_z;
       if (plane_detector) {
         if (spectrum_samples) {
@@ -672,10 +682,10 @@ bool CudaStepper::initialize_plane_detector(const SourceData* source, const Dete
 bool CudaStepper::initialize_spectrum(const SourceData* source, const DetectorSpec& spec,
                                       float dt, const std::vector<float>& omega,
                                       std::string* error) {
-  return initialize_phasor(source,spec,dt,omega,{PhasorScaling::Pulse},error);
+  return initialize_phasor(source,spec,dt,omega,{PhasorScaling::Pulse,false,std::nullopt},error);
 }
 bool CudaStepper::initialize_phasor(const SourceData* source, const DetectorSpec& spec,
-                                    float dt, const std::vector<float>& omega,
+                                    double dt, const std::vector<float>& omega,
                                     const PhasorOptions& settings, std::string* error) {
   const DetectorData detector{spec.shape,spec.steps,spec.monitor_z,{}};
   return impl_->setup(error,source,&detector,dt,&omega,&settings);

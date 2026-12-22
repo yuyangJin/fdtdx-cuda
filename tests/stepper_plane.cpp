@@ -6,7 +6,7 @@
 using namespace fdtdx_cuda;
 
 int main(int argc, char** argv) {
-  if (argc < 9) return 2;
+  if (argc < 10) return 2;
   CaseData data;
   SourceData src;
   std::string error;
@@ -16,12 +16,32 @@ int main(int argc, char** argv) {
   }
   const auto shape = data.shape;
   const int z = std::stoi(argv[4]);
-  const float dt = std::stof(argv[5]), omega = std::stof(argv[8]);
+  const double dt = std::stod(argv[5]);
+  const float omega = std::stof(argv[9]);
   PhasorOptions settings;
   if (std::string(argv[6])=="pulse") settings.scaling = PhasorScaling::Pulse;
   settings.inverse = std::stoi(argv[7])!=0;
+  const std::string schedule = argv[8];
+  if (schedule!="all") {
+    auto& sw = settings.recording.emplace();
+    if (schedule=="window") {
+      sw.start_time = 2*dt;
+      sw.end_time = 10*dt;
+      sw.interval = 2;
+    } else if (schedule=="period") {
+      sw.period = 2*dt;
+      sw.on_for_periods = 3;
+      sw.end_after_periods = 5;
+      sw.interval = 3;
+    } else if (schedule=="fixed") {
+      sw.fixed_on_time_steps = std::vector<int>{-1,2,2,0};
+      sw.is_always_off = true;
+    } else if (schedule=="off") {
+      sw.is_always_off = true;
+    } else return 2;
+  }
   std::vector<float> frequencies;
-  for (int i=8; i<argc; ++i) frequencies.push_back(std::stof(argv[i]));
+  for (int i=9; i<argc; ++i) frequencies.push_back(std::stof(argv[i]));
   CudaStepper solver(std::move(data));
   DetectorSpec spec{shape,src.steps,z};
   if (solver.initialize_plane_detector(nullptr,spec,0,omega) ||
@@ -29,7 +49,7 @@ int main(int argc, char** argv) {
   if (solver.initialize_spectrum(nullptr,spec,dt,{}) ||
       solver.initialize_spectrum(nullptr,spec,dt,{omega,-1}) ||
       solver.initialize_spectrum(nullptr,spec,dt,std::vector<float>(65536,omega))) return 1;
-  const bool custom = settings.scaling == PhasorScaling::Continuous || settings.inverse;
+  const bool custom = settings.scaling == PhasorScaling::Continuous || settings.inverse || settings.recording.has_value();
   const bool ok = custom ? solver.initialize_phasor(&src,spec,dt,frequencies,settings,&error)
       : frequencies.size()==1
       ? solver.initialize_plane_detector(&src,spec,dt,omega,&error)

@@ -33,7 +33,10 @@ static CaseData fixture(GridShape shape) {
 int main(int argc, char** argv) {
   const bool deep = argc==2 && std::string(argv[1])=="--deep";
   const bool continuous = argc==2 && std::string(argv[1])=="--continuous";
-  if (argc!=1 && !deep && !continuous) return 2;
+  const bool window = argc==2 && std::string(argv[1])=="--window";
+  if (argc!=1 && !deep && !continuous && !window) return 2;
+  PhasorOptions settings;
+  if (window) settings.recording.emplace().interval = 4;
   constexpr int steps = 128;
   for (int side : {40,80,160}) {
     if (deep && side==160) continue;
@@ -48,7 +51,7 @@ int main(int argc, char** argv) {
     SourceData src;
     check(generate_source({shape,steps,shape.nz/2+1},src,&error));
     for (int count : {1,5,32,64,128,351}) {
-      if (deep && count!=351) continue;
+      if ((deep || window) && count!=351) continue;
       std::vector<float> omega(count), results[2];
       for (int i=0; i<count; ++i) {
         const double nm = 615.+35.*i/std::max(1,count-1);
@@ -60,8 +63,8 @@ int main(int argc, char** argv) {
           const int mode = (trial+pass)%2;
           auto& solver = mode ? shared : direct;
           auto& output = results[mode];
-          if (continuous)
-            check(solver.initialize_phasor(&src,spec,dt,omega,{},&error));
+          if (continuous || window)
+            check(solver.initialize_phasor(&src,spec,dt,omega,settings,&error));
           else
             check(solver.initialize_spectrum(&src,spec,dt,omega,&error));
           const auto start = Clock::now();
@@ -82,7 +85,7 @@ int main(int argc, char** argv) {
       }
       for (auto& t : wall) std::sort(t.begin(),t.end());
       for (auto& t : gpu) std::sort(t.begin(),t.end());
-      std::cout << "continuous=" << continuous << " side=" << side << " nz=" << shape.nz << " waves=" << count << " direct_ms=" << wall[0][4]
+      std::cout << "continuous=" << (continuous || window) << " interval=" << (window ? 4 : 1) << " side=" << side << " nz=" << shape.nz << " waves=" << count << " direct_ms=" << wall[0][4]
                 << " shared_ms=" << wall[1][4] << " event_ms=" << gpu[0][4] << "/" << gpu[1][4]
                 << " speedup=" << wall[0][4]/wall[1][4] << " byte_equal=1" << std::endl;
     }

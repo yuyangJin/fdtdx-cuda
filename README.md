@@ -216,6 +216,37 @@ if (!solver.initialize_phasor(&source, spec, dt, frequencies, settings, &error))
 `initialize_plane_detector` 保持脉冲模式。测试连续波时可给
 `build/benchmark_spectrum` 加上 `--continuous`。
 
+### 控制频域探测器的记录时刻
+
+`PhasorOptions::recording` 缺省时记录所有步。时间窗口使用未舍入的
+double 秒数，含首尾端点。相位仍使用原版 float32 时间。索引从零开始，
+第一次推进后用索引 0 记录。示例共推进 13 步，只记录索引 2、4、6、8、10。
+
+```cpp
+fdtdx_cuda::PhasorOptions settings;
+auto& window = settings.recording.emplace();
+window.start_time = 2*dt;
+window.end_time = 10*dt;
+window.interval = 2;
+fdtdx_cuda::DetectorSpec detector{shape,13,monitor_z};
+if (!solver.initialize_phasor(&source,detector,dt,frequencies,settings,&error) ||
+    !solver.run(0,13,&error)) throw std::runtime_error(error);
+```
+
+间隔按绝对索引取模。可用 `period` 配合 `start_after_periods`、
+`end_after_periods` 或 `on_for_periods`，也可直接用 `on_for_time` 指定时长。
+`fixed_on_time_steps` 指定的列表优先于其他设置，支持负索引并自动去重。
+`is_always_off` 可禁用频域测量。连续波归一化按实际启用的步数计算。
+不记录时仍推进场和光源，频域累加值保持不变。修改了 C++ 头文件和时间参数
+类型，使用新接口前需重新编译并链接。以下命令可单独核对开关和测试间隔采样。
+
+```bash
+source scripts/load_env.sh
+make build/on_off_switch build/benchmark_spectrum
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c2 --mem=12G python tests/check_on_off_switch.py
+srun -N1 -n1 -p octave --gres=gpu:a100:1 -c4 --mem=16G build/benchmark_spectrum --window
+```
+
 复现实验使用以下命令。
 
 ```bash

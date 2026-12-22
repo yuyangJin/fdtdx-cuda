@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fdtdx_cuda/case_io.hpp"
+#include "fdtdx_cuda/on_off_switch.hpp"
 
 #include <memory>
 #include <string>
@@ -30,6 +31,7 @@ struct PhasorOptions {
   // Subtract each spatial mean from the detector state. This does not
   // reverse the direction of the FDTD time integrator.
   bool inverse = false;
+  std::optional<OnOffSwitch> recording;
 };
 
 // Field detector. Coordinates and extents are in grid cells.
@@ -80,9 +82,10 @@ class CudaStepper {
                            std::string* error = nullptr);
 
   // Explicit fdtdx phasor settings. Continuous mode normalizes each
-  // complex sample by 2 / detector.steps before spatial averaging.
+  // complex sample by 2 / number of active steps before spatial averaging.
+  // Pass the unrounded step duration for the double-precision time window.
   bool initialize_phasor(const SourceData* source, const DetectorSpec& detector,
-                         float dt, const std::vector<float>& omega,
+                         double dt, const std::vector<float>& omega,
                          const PhasorOptions& settings, std::string* error = nullptr);
 
   // Advance exactly one E/H pair.  time_step is the zero-based source and

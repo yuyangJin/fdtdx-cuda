@@ -51,3 +51,13 @@ target_compile_options(bic_transmission PRIVATE -O3 -ffp-contract=off)
 
 add_executable(field_probe tests/field_probe.cpp)
 target_link_libraries(field_probe PRIVATE fdtd_cuda_stepper)
+
+add_executable(on_off_switch tests/on_off_switch.cpp)
+target_include_directories(on_off_switch PRIVATE include)
+target_compile_options(on_off_switch PRIVATE -ffp-contract=off)
+
+add_executable(stepper_plane tests/stepper_plane.cpp)
+target_link_libraries(stepper_plane PRIVATE fdtd_cuda_stepper)
+
+add_executable(benchmark_spectrum tests/benchmark_spectrum.cpp)
+target_link_libraries(benchmark_spectrum PRIVATE fdtd_cuda_stepper)
