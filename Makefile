@@ -84,3 +84,7 @@ build/on_off_switch: tests/on_off_switch.cpp include/fdtdx_cuda/on_off_switch.hp
 
 build/spatial_phasor: tests/spatial_phasor.cpp build/libfdtd_cuda_stepper.a build/fdtd_case_io.o
 	$(NVCC) -O3 -std=c++17 $^ -Iinclude -o $@
+
+build/dual_domain_precision: tests/dual_domain_precision.cu src/cuda/domain_decomp.cuh src/cuda/fdtd_kernels.cuh build/.cuda_arch_$(CUDA_ARCH)
+	@mkdir -p build
+	$(NVCC) $(NVCCFLAGS) -std=c++17 -Isrc/cuda -Iinclude $< -o $@
