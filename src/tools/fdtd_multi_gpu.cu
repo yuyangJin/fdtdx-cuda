@@ -220,8 +220,9 @@ int main(int argc, char** argv) {
   const std::vector<float>& src_e=has_source?source.source_e:empty_source;
   const std::vector<float>& src_h=has_source?source.source_h:empty_source;
   const int split=nz/2; Part parts[2];
-  allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes,source_z);
-  allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z);
+  std::thread setup_a([&] { allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes,source_z); });
+  std::thread setup_b([&] { allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z); });
+  setup_a.join(); setup_b.join();
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
   const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();

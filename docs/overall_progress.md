@@ -162,6 +162,13 @@ source 数组。该改动保持 1,024 步和 16,784 步 bitwise 结果不变。�
 每个半步创建的临时 host thread，改为直接向两个 GPU stream enqueue。16,784 步
 wall time 一次复测为 7.90 秒。当前瓶颈主要是初始化和每个时间步的 halo 同步。
 
+随后将两个 GPU 分区的 host 构造、CUDA allocation、初始 H2D 拷贝和 source 局部
+拷贝放入两个 host thread 中并行执行。octave A100 双卡复测 1,024 步时，setup
+为 3.18 秒，loop 为 0.26 秒，总计 3.76 秒。16,784 步时 setup 为 3.39 秒，loop
+为 3.95 秒，总计 7.66 秒。相比此前约 3.66 秒的 setup，初始化缩短约 8--13%，
+但它只影响一次性准备阶段，长序列的端到端收益有限。两次复测的 E、H、psi_E、
+psi_H 均与单 GPU CUDA 输出逐元素一致，最大绝对误差和非零差异均为 0。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
