@@ -161,6 +161,32 @@ GPU 二进制。
 所以当前自动路径使用保持 reference 运算顺序的通用 kernel。专用 kernel
 只有在通过同样的 bitwise 回归后才能重新启用。
 
+## 2026-12-22 coefficient diagnostic platform guard
+
+`tests/diagnose_stored_coefficients.py` 现在要求通过
+`FDTD_REFERENCE_PLATFORM=cpu` 或 `FDTD_REFERENCE_PLATFORM=cuda` 明确选择 JAX
+reference backend，并在输出中打印所选平台。项目的 `scripts/load_env.sh` 默认
+把 JAX 设为 CPU，这是为了保证生产运行不依赖 JAX。此前该诊断脚本使用
+`setdefault("cuda")`，在加载统一环境入口后可能实际运行在 CPU，不能作为 A100
+reference 证据。#103 修复了这个验证工具问题，未改变生产 C++/CUDA 代码。
+
+同一单点 trace 还分别使用未修改 fdtdx 的 JAX CPU 和 JAX GPU `lax.scan` 做了
+对照，网格为 `80×80×600`、128 步、单元 `(17,25,355)`。CUDA 使用
+`--fmad=false`。JAX GPU reference 在第 81 步首先产生 `-1e-45` 的非规格化值，
+JAX CPU reference 到第 89 步才产生第一个非零差异，CUDA 与 CPU reference 也在
+第 89 步才开始分歧。
+
+| 对比 | 首次差异 | 最大绝对误差 | 差异元素数 |
+|---|---:|---:|---:|
+| JAX CPU scan vs CUDA | 89 | `2.0614729e-14` | 202 |
+| JAX GPU scan vs CUDA | 81 | `2.0614732e-14` | 251 |
+| JAX CPU scan vs JAX GPU scan | 81 | `3.3881318e-21` | 242 |
+
+这项结果说明第 81 步的非规格化差异首先由 JAX CPU/GPU scan 后端的浮点执行差异
+触发。它不能证明完整长序列已经 bitwise 一致。严格精度结论仍以未修改 fdtdx
+的 eager reference 和逐步 checkpoint 为准，JAX scan 结果单独记录为后端敏感的
+诊断口径。
+
 ## 2026-12-22 纯 C++ setup API
 
 `feat#31` 到 `feat#35` 将 case、source、detector、waveform、CPML 和材料

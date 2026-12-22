@@ -12,7 +12,13 @@ import os
 import struct
 from pathlib import Path
 
-os.environ.setdefault("JAX_PLATFORMS", "cuda")
+# The project loader intentionally defaults JAX to CPU because the production
+# runtime is pure CUDA.  Diagnostics must override that default explicitly so
+# their reference backend is visible in the command and cannot silently change.
+reference_platform = os.environ.get("FDTD_REFERENCE_PLATFORM", "cuda")
+if reference_platform not in {"cpu", "cuda"}:
+    raise ValueError("FDTD_REFERENCE_PLATFORM must be cpu or cuda")
+os.environ["JAX_PLATFORMS"] = reference_platform
 os.environ["JAX_ENABLE_X64"] = "false"
 
 import jax.numpy as jnp
@@ -143,7 +149,10 @@ def main():
         fields = update(fields, coeff_e, source_e[step], source_h[step], source_z,
                         courant)
     write_state(args.output, shape, fields)
-    print(f"stored_coefficient_diagnostic steps={args.steps} output={args.output}")
+    print(
+        f"stored_coefficient_diagnostic platform={reference_platform} "
+        f"steps={args.steps} output={args.output}"
+    )
 
 
 if __name__ == "__main__":
