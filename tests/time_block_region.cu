@@ -39,7 +39,7 @@ int run(char** argv) {
   CUDA_OK(cudaMemcpy(params,profiles.data(),profiles.size()*sizeof(float),cudaMemcpyHostToDevice));
   dim3 grid(g.ny/4,g.nx), block(32,4);
   if (Planes) {
-    constexpr int threads = Side == 40 ? 64 : 128;
+    constexpr int threads = Side == 40 ? 160 : Side == 80 ? 640 : 128;
     grid = dim3(g.nx*g.ny/threads);
     block = dim3(threads);
   }

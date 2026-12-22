@@ -38,6 +38,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   const auto grid = spectrum ? (bic_s ? bic::small : bic::medium) :
                     small ? pillar::small : large ? pillar::large : pillar::medium;
   pillar::Rectangle rectangle;
+  int plane_threads = 0;
   int native_steps = grid.steps, width = 0, depth = 0;
   bool planes = false, layout_set = false;
   bool in_place = small, block_graph = false, graph_set = false;
@@ -87,6 +88,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       } else if (option == "--steps" && !steps_set && i+1 < argc) {
         native_steps = positive(++i, grid.steps);
         steps_set = true;
+      } else if (option == "--plane-threads" && !plane_threads && i+1 < argc) {
+        plane_threads = positive(++i,1024);
+        valid = valid && plane_threads%32 == 0 && grid.nx*grid.ny%plane_threads == 0;
       } else if (option == "--time-block" && !width && i+2 < argc) {
         width = positive(++i, 128);
         depth = positive(++i, width/2-1);
@@ -95,7 +99,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       } else valid = false;
     }
     if (!valid || (full_grid && !empty) || (width && buffer_set && !in_place)) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty [--full-grid] | --tilt-deg D] [--scalar-spectrum] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl|--bic-s|--bic-m output.bin x|y [--width-nm X Y | --empty [--full-grid] | --tilt-deg D] [--scalar-spectrum] [--plane-layout|--depth-layout] [--double-buffer|--in-place] [--steps N] [--plane-threads N] [--time-block width depth] [--block-graph|--no-block-graph]\n", argv[0]);
       return 1;
     }
     uniform = empty && !full_grid && !width && !buffer_set && !layout_set && !graph_set;
@@ -126,6 +130,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     }
     if (width && !planes && width != 32 && width != 64 && width != 128) {
       std::fprintf(stderr, "this slab width requires --plane-layout\n");
+      return 1;
+    }
+    if (plane_threads && !planes) {
+      std::fprintf(stderr,"--plane-threads requires plane layout\n");
       return 1;
     }
     if (block_graph && !width) {
@@ -620,12 +628,14 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // t+1, so E(z+1) is ready and H(z) is never overwritten too soon.
     // Keep the two monitored planes in a single slab throughout the batch.
     const int first_left = width == nz ? 0 : (monitor_z + width/2) % width - width;
-    constexpr int small_threads = 64;
+    constexpr int small_threads = 160, medium_threads = 640;
     static_assert(pillar::small.nx*pillar::small.ny % small_threads == 0);
     static_assert(pillar::large.nx*pillar::large.ny % threads == 0);
-    static_assert(pillar::medium.nx*pillar::medium.ny % threads == 0);
+    static_assert(pillar::medium.nx*pillar::medium.ny % medium_threads == 0);
     std::fprintf(stderr,"field_layout=%s\n",planes ? "zxy" : "xyz");
-    const dim3 block = planes ? dim3(small ? small_threads : threads) : dim3(width, threads/width);
+    if (!plane_threads) plane_threads = small ? small_threads : large ? threads : medium_threads;
+    if (planes) std::fprintf(stderr,"plane_threads=%d\n",plane_threads);
+    const dim3 block = planes ? dim3(plane_threads) : dim3(width, threads/width);
     auto region = [&](int lo, int hi) {
       if (planes) return dim3(plane/block.x,1,hi-lo);
       return dim3(ny/block.y, nx, (hi-lo+width-1)/width);

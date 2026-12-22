@@ -4,13 +4,13 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–61</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–71</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
-<tr><td>S · 10 nm，8392 步</td><td>27.338 秒</td><td>0.600 秒</td><td>45.56 倍</td></tr>
-<tr><td>M · 5 nm，16784 步</td><td>70.305 秒</td><td>3.153 秒</td><td>22.30 倍</td></tr></table>
-<p>作业 334091，x 偏振。原版各一次，包含 Python 启动、安装包完整性检查、建模、即时编译、计算和本地输出。CUDA 可执行文件已预编译，各测三次取中位数。每次结果与原版逐字节相同。S 的 CUDA 耗时从 0.595 到 0.610 秒，受启动和文件系统波动影响大。这些数字不能用于预测程序常驻内存后的速度。</p>
-<p>原版 S 的 27.338 秒中，即时编译占 2.418 秒，仿真执行占 3.141 秒。原版 M 的 70.305 秒中，两者分别为 2.317 秒和 49.172 秒。余下时间包含环境加载、建模、完整性检查和输出。S 本轮保留了原来的算法，前后两次测试倍数的变化来自进程启动等波动，不能归功于 M 的优化。</p>
+<tr><td>S · 10 nm，8392 步</td><td>25.015 秒</td><td>0.630 秒</td><td>39.71 倍</td></tr>
+<tr><td>M · 5 nm，16784 步</td><td>69.313 秒</td><td>3.116 秒</td><td>22.24 倍</td></tr></table>
+<p>作业 334167，同卡 x 偏振。每档原版测一次，包含 Python 启动、包校验、建模、即时编译、仿真及写文件。预编译 CUDA 各测三次取中位数。所有电磁场、吸收层状态和探测器复振幅均与原版逐字节相同。</p>
+<p>S 的原版即时编译占 2.221 秒，仿真执行占 3.147 秒。M 分别为 2.095 和 49.157 秒。S 的 CUDA 完整耗时在 0.583 至 0.665 秒之间，受进程启动影响较大。表中倍数适用于单次启动的完整任务。</p>
 <p><strong>L · 2.5 nm，33568 步。</strong>同卡交替测量 x 偏振，原有 CUDA 整网格版本 69.334 秒，按横截面存储并分块后 43.859 秒，每次省 25.475 秒（36.7%）。原版 fdtdx 超过单作业时限，需要分段运行，无法按上表口径直接比较。</p>
 <h2>每项改动能省多久？</h2>
 <div class="scroll"><table>
@@ -113,8 +113,32 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <h2>一次提交 24 步，光源还会按时间变化吗？</h2>
 <p>会。M 每步有 10 个空间块，每块分别更新电场和磁场，再加一次探测器采样。24 步共 504 次 GPU 计算。程序先记录这些计算及其先后关系，随后 CPU 每批只需提交一次 CUDA Graph，并传入本批的光源和探测器相位。</p>
 <p>每批要更新的数据只有 768 字节。上一批的光源用完后，在 GPU 内把下一批的数值复制到相同位置。电磁场和探测器的累计结果继续保留。16,784 步分为 699 个完整批次和最后 8 步。最后 8 步直接按实际时刻运行。单独检查第 49 步和全部 16,784 步，均与原版逐字节一致。</p>
+<h2>同一层的 1600 个点，怎样分给线程块？</h2>
+<p>俯视 S 网格，橙色覆盖第一个线程块，蓝色覆盖第二个。每个小格分配给一个线程。图中把最前面的几行放大，沿水平方向从左到右依次分配。边界处仍读取周期另一端的场值。</p>
+<figure><div class="scroll"><svg viewBox="0 0 960 312" role="img" aria-label="每行有40格，旧线程块覆盖一行另24格，新线程块恰好覆盖四行">
+<defs>
+<pattern id="rowgrid71" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M10 0H0V10" stroke="#787f85" fill="none" stroke-width="1"/></pattern>
+<g id="rowmesh71"><rect width="400" height="120" fill="url(#rowgrid71)" stroke="#787f85"/></g>
+</defs>
+<text x="46" y="36">原来 · 每块 64 点</text><text x="512" y="36">现在 · 每块 160 点</text>
+<g transform="translate(46 70)">
+<path d="M0 0H400V10H240V20H0Z" fill="#f4aa67"/>
+<path d="M240 10H400V30H80V40H0V20H240Z" fill="#7baad7"/>
+<use href="#rowmesh71"/>
+</g>
+<g transform="translate(512 70)">
+<rect width="400" height="40" fill="#f4aa67"/>
+<rect y="40" width="400" height="40" fill="#7baad7"/>
+<use href="#rowmesh71"/>
+</g>
+<text x="46" y="231">每块 2 组，每组 32 个线程</text>
+<text x="512" y="231">每块 5 组，每组 32 个线程</text>
+<text x="46" y="270">一层共 25 块，部分行分给两个块</text>
+<text x="512" y="270">一层共 10 块，每块正好覆盖 4 行</text>
+</svg></div><figcaption>图示横截面最前面的 12 行。M 网格每行 80 点，每块 640 个线程覆盖 8 行。只有场更新采用这种划分。探测器仍保持原有分组，以免改变浮点求和顺序。</figcaption></figure>
+<p>作业 334172 中，S 的 GPU 推进时间中位数由 0.204 秒降至 0.190 秒，完整程序由 0.595 秒降至 0.583 秒。作业 334169 中，M 的 GPU 推进由 2.675 秒降至 2.623 秒，完整程序由 3.263 秒变为 3.262 秒。启动和输出的耗时有波动，尚未看到稳定的完整程序提速。</p>
 <h2>同一块空间，为什么横着读会更快？</h2>
-<p>光沿 z 传播。旧版让相邻线程沿 z 排队，每次分块边界挪动一格，读写的起点也会移动。新版把同一深度的 80 × 80 个点连续存放。每层分给 50 个线程块，每块 128 个线程。切换深度就跳过整层的 6400 个数，起点始终对齐。</p>
+<p>光沿 z 传播。旧版让相邻线程沿 z 排队，每次分块边界挪动一格，读写的起点也会移动。新版把同一深度的 80 × 80 个点连续存放。每层分给 10 个线程块，每块 640 个线程。切换深度就跳过整层的 6400 个数，起点始终对齐。</p>
 <figure><div class="scroll"><svg viewBox="0 0 960 366" role="img" aria-label="同一片 y z 截面上，旧布局的线程沿深度纵排，新布局沿等深线横排。橙色点是相邻深度更新电场所需的磁场采样位置">
 <defs>
 <pattern id="yzMesh" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" stroke="#98b4ca" fill="none" stroke-width="1.5"/></pattern>
@@ -154,5 +178,5 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <p>现在每份仿真都单独保存这些数据。测试同时改变了材料、边界、对象创建顺序和 GPU 指令的提交方式。两个网格共 32 份状态，修复后全部逐字节一致。这里用原版的旋度计算函数逐步验证，范围限于这三步。</p>
 <p>另一个算例用一对倾斜介质条测量多个波长的透射光。参见<a href="bic_material.html">双介质条的计算耗时与透射谱</a>。</p>
 <h2>距离 50 倍还有多远？</h2>
-<p>M 的原版进程耗时 70.305 秒。按相同启动口径，50 倍要求 CUDA 在 1.406 秒内写完结果。目前完整耗时为 3.153 秒，还需再快约 2.24 倍。按每点每步约 84 字节估计，旧版全网格扫描需要搬运约 5.4 TB 数据。时间分块已开始利用缓存。下一步需要测量跨步复用后剩余的显存流量，判断还能节省多少。详见<a href="performance_baseline.md">带宽分析</a>。</p>
+<p>M 的原版进程耗时 69.313 秒。按相同启动口径，50 倍要求 CUDA 在 1.406 秒内写完结果。目前完整耗时为 3.116 秒，还需再快约 2.24 倍。按每点每步约 84 字节估计，旧版全网格扫描需要搬运约 5.4 TB 数据。时间分块已开始利用缓存。下一步需要测量跨步复用后剩余的显存流量，判断还能节省多少。详见<a href="performance_baseline.md">带宽分析</a>。</p>
 </html>
