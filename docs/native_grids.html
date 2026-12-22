@@ -4,7 +4,7 @@
 <style>
 body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}h2{margin-top:2em}small,figcaption{color:#486077}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:10px;border-bottom:1px solid #d5e3eb}th{background:#edf4f8}strong,a{color:#006a63}figure{margin:1em 0}svg{width:100%;font:16px system-ui;fill:#18314a}code{font-size:.9em}.scroll{overflow:auto}td:nth-child(n+2){white-space:nowrap}svg{min-width:690px}
 </style>
-<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–54</small>
+<small>FDTDX-CUDA · NVIDIA A100 PCIe 40GB · #50–55</small>
 <h1>一束光穿过一根介质柱，需要计算多久？</h1>
 <table><tr><th>同卡单次启动到写完结果</th><th>原版 fdtdx</th><th>纯 CUDA</th><th>耗时比</th></tr>
 <tr><td>S · 10 nm，8392 步</td><td>27.935 秒</td><td>1.213 秒</td><td>23.03 倍</td></tr>
@@ -62,6 +62,15 @@ body{max-width:1000px;margin:auto;padding:3vw;color:#18314a;font:17px/1.75 syste
 <p><b>#52 吸收层。</b>网格沿高度连续存放。32 个相邻线程负责 32 个深度，通常需要不同的衰减系数。常量内存擅长把同一值发给整组线程，读取多个地址时需要分批处理。改成从全局内存连续读取后，GPU 可以合并请求。S 的完整耗时缩短了 11.9%，M 缩短了 1.6%。</p>
 <h2>高分辨率 L 的精度如何检查？</h2>
 <p>160 × 160 × 1200 的网格有 3072 万个点。光源位置在第 874 层，探测面位于第 382 层，均从 0 开始计数。探测器把 25,600 个采样值按 128 组、每组 200 点累加。改变加法顺序会引入舍入差异，因此 CUDA 保留原版的分组和加法顺序。</p>
-<p>原版 fdtdx 0.6.2 在单次作业时限内无法按预计耗时完成 L。先用 S 验证跨作业续算，随后用 L 的第 4096 步检查全部 18 个场分量及探测器。x 偏振的 2,211,840,028 字节全部一致。这个检查只覆盖总计 33,568 步中的前一段。</p>
+<p>原版 fdtdx 0.6.2 仅执行仿真就需要约 759 秒，超过单次作业的 600 秒时限。先用 S 验证跨作业续算，随后用 L 的第 4096 步检查全部 18 个场分量及探测器。x 偏振的 2,211,840,028 字节全部一致。随后又核对了 x 偏振第 18,832 步、y 偏振第 16,784 步，以及两个偏振在第 33,568 步的全部场和探测器输出。所有结果均逐字节一致。</p>
 <p><a href="xl_periodicity.html">XL 重复阵列为何能节省更多计算</a> · <a href="performance_baseline.md">分项计时和复现命令</a> · <a href="precision_results.md">精度验证记录</a></p>
+<table><tr><th>L 完整 33,568 步</th><th>CUDA 完整程序</th><th>其中 GPU 计算</th><th>场与探测器最大绝对误差</th></tr>
+<tr><td>x 偏振</td><td>69.444 秒</td><td>67.518 秒</td><td>均为 0</td></tr>
+<tr><td>y 偏振</td><td>69.529 秒</td><td>67.509 秒</td><td>均为 0</td></tr></table>
+<p>CUDA 在作业 334068 各测一次。原版 x、y 偏振分段执行时间合计分别为 758.774 和 758.604 秒，未计建模、编译、恢复和写出。两种程序的启动次数和计时范围不同，L 不报告端到端加速比。</p>
+<h2>同时模拟两种材料时，怎样避免互相干扰？</h2>
+<p>一个 C++ 程序可以在同一张 GPU 上创建两份仿真。以前第二份仿真会覆盖第一份的材料表和吸收层系数。例如把柱子的逆介电常数从 0.5 换成 0.25 后，第一份仿真也会使用新值。仅过三步，磁场的最大绝对误差就达到 0.345。</p>
+<p>现在每份仿真都单独保存这些数据。测试同时改变了材料、边界、对象创建顺序和 GPU 指令的提交方式。两个网格共 32 份状态，修复后全部逐字节一致。这里用原版的旋度计算函数逐步验证，范围限于这三步。</p>
+<h2>距离 50 倍还有多远？</h2>
+<p>M 的原版进程耗时 80.341 秒。按相同启动口径，50 倍要求 CUDA 在 1.607 秒内写完结果。现在每步都要从显存读取电场和磁场。如果每个半步都从显存读回旧值，按每点每步约 84 字节估计，光搬运约 5.4 TB 数据就需要约 3.5 秒。下一步值得试验在片上缓存保留相邻时间步的数据。这个估计依赖缓存假设，详细推算见<a href="performance_baseline.md">带宽分析</a>。</p>
 </html>
