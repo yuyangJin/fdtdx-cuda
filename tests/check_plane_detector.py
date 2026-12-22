@@ -1,4 +1,4 @@
-"""Test S or M detector arithmetic independently of field propagation."""
+"""Test S, M or L detector arithmetic independently of field propagation."""
 import os
 import struct
 import subprocess
@@ -8,9 +8,9 @@ from pathlib import Path
 from original_m import build, jax, jnp, np, root
 from fdtdx.core.physics.curl import interpolate_fields
 
-dx = {"s": 10, "m": 5}[os.getenv("FDTD_SIZE", "m")]
+dx = {"s": 10, "m": 5, "l": 2.5}[os.getenv("FDTD_SIZE", "m")]
 det, config = build(dx, 1, "x", detector_context=True)
-n = 400 // dx
+n = int(400 // dx)
 shape = (n, n, 2)
 head = struct.pack("3i", *shape)
 
@@ -21,7 +21,7 @@ def measure(e, steps):
     padded = jnp.pad(padded, ((0,0),(0,0),(0,0),(1,1)))
     fields, _ = interpolate_fields(padded, jnp.zeros_like(padded))
     # Repeat the interpolated first plane at the detector's physical location.
-    plane = jnp.broadcast_to(fields[..., :1], (3,n,n,3000//dx))
+    plane = jnp.broadcast_to(fields[..., :1], (3,n,n,int(3000//dx)))
 
     def accumulate(t, state):
         return det.update(t, plane, plane, state, plane, 1.0)

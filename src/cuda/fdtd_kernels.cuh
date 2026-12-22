@@ -399,6 +399,39 @@ __device__ inline float2 sum_complex_warp(float2 x) {
   return x;
 }
 
+// 160 x 160 plane: upstream reduces 128 consecutive groups of 200 points.
+// Each warp handles four groups spaced 32 apart, in the second-stage order.
+__global__ void large_plane_phasor(const float* E, float* ph, const float* phase,
+                                   int z, int nz, int t) {
+  constexpr int side = 160, area = side * side;
+  const int component = blockIdx.x, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const float* field = E + component * area * nz;
+  __shared__ float2 sums[32];
+  float2 total = {0, 0};
+  for (int group = warp; group < 128; group += 32) {
+    float2 acc = {0, 0};
+    for (int k = lane; k < 200; k += 32) {
+      const int p = group * 200 + k, i = p / side, j = p % side;
+      int prev = component ? i*side + prev_periodic(j, side) : prev_periodic(i, side)*side + j;
+      float v = detector_sample(field, p*nz+z, prev*nz+z, z, nz);
+      acc.x += v * phase[2*t];
+      acc.y += v * phase[2*t+1];
+    }
+    acc = sum_complex_warp(acc);
+    total.x += acc.x;
+    total.y += acc.y;
+  }
+  if (lane == 0) sums[warp] = total;
+  __syncthreads();
+  if (warp == 0) {
+    total = sum_complex_warp(sums[lane]);
+    if (lane == 0) {
+      ph[2*component] += total.x * (1.f / area);
+      ph[2*component+1] += total.y * (1.f / area);
+    }
+  }
+}
+
 // One block per polarization. For 6400 samples the upstream A100 reduction
 // uses 13 warps, strided local sums, then two rounds of warp shuffles.
 __global__ void plane_phasor_kernel(const float* E, float* ph, const float* phase,

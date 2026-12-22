@@ -193,3 +193,38 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/run_native_pillar.sh --
 # 同一 GPU 上比较包含启动与输出的 x 偏振耗时
 srun -N1 -n1 -p octave --gres=gpu:a100:1 -c8 --mem=48G tests/benchmark_xl.sh
 ```
+
+### L 高分辨率介质柱
+
+L 用 2.5 nm 空间步长离散同一根介质柱。网格为 160×160×1200，
+共 33,568 步。生产程序只需预编译的 C++/CUDA 可执行文件。可选参数
+`--steps N` 从零场运行到第 N 步，方便定位首次差异。完整场约 2.21 GB，
+同名 .phasor 保存两路复振幅。
+
+```bash
+source scripts/load_env.sh
+make -j2 && tests/check_pure_cuda_runtime.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G build/fdtd_step_kernel --pillar-l build/l.bin x
+```
+
+核对原版参考时，以下各区间分别申请一个作业。下一区间使用上一区间结束时
+的完整场和探测器，因此同一偏振应按顺序运行。下列脚本仅用于测试。
+
+```bash
+source scripts/load_env.sh
+run_reference_interval() {
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 tests/run_reference_interval.sh l "$@"
+}
+run_reference_interval x 0 4096 &&
+run_reference_interval x 4096 18832 &&
+run_reference_interval x 18832 33568
+run_reference_interval y 0 16784 &&
+run_reference_interval y 16784 33568
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/run_large_pillar.sh x 4096
+for pol in x y; do
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G tests/run_large_pillar.sh "$pol"
+done
+FDTD_SIZE=l srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/check_plane_detector.py
+```
+
+[物理示意、并行计算和实测结果](docs/native_grids.html)

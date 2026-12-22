@@ -3,7 +3,7 @@
 #include <cmath>
 
 namespace pillar {
-// Both grids align with every interface of the 400 nm periodic unit cell.
+// All grids align with every interface of the 400 nm periodic unit cell.
 // The source and monitor positions use nearest-even rounding at half cells.
 struct Grid {
   int nx, ny, nz, thickness, steps, source_z, monitor_z;
@@ -11,6 +11,7 @@ struct Grid {
 };
 constexpr Grid small{40,40,300,50,8392,218,96,10e-9};
 constexpr Grid medium{80,80,600,100,16784,437,191,5e-9};
+constexpr Grid large{160,160,1200,200,33568,874,382,2.5e-9};
 constexpr double wavelength = 633e-9, speed = 299792458.;
 constexpr double pi = 3.14159265358979323846;
 constexpr double eta = 4e-7 * pi * speed, eps = 1. / (eta * speed);

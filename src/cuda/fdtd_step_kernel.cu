@@ -20,15 +20,27 @@ int main(int argc, char** argv) {
   std::vector<const char*> positional;
   const bool xl = argc > 1 && std::strcmp(argv[1], "--pillar-xl") == 0;
   const bool small = xl || (argc > 1 && std::strcmp(argv[1], "--pillar-s") == 0);
-  const bool native = small || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
+  const bool large = argc > 1 && std::strcmp(argv[1], "--pillar-l") == 0;
+  const bool native = small || large || (argc > 1 && std::strcmp(argv[1], "--pillar-m") == 0);
   const bool double_buffer = native && argc == 5 && std::strcmp(argv[4], "--double-buffer") == 0;
   const bool single_buffer = native && argc == 5 && std::strcmp(argv[4], "--in-place") == 0;
   // S and periodic XL share the same small working grid. M favors double buffering.
   const bool in_place = single_buffer || (small && !double_buffer);
-  const auto grid = small ? pillar::small : pillar::medium;
+  const auto grid = small ? pillar::small : large ? pillar::large : pillar::medium;
+  int native_steps = grid.steps;
+  const bool prefix = native && argc == 6 && std::strcmp(argv[4], "--steps") == 0;
+  if (prefix) {
+    char* end = nullptr;
+    long value = std::strtol(argv[5], &end, 10);
+    if (*end || value < 1 || value > grid.steps) {
+      std::fprintf(stderr, "expected a step count between 1 and %d\n", grid.steps);
+      return 1;
+    }
+    native_steps = static_cast<int>(value);
+  }
   if (native) {
-    if ((argc != 4 && !double_buffer && !single_buffer) || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
-      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-xl output.bin x|y [--double-buffer|--in-place]\n", argv[0]);
+    if ((argc != 4 && !prefix && !double_buffer && !single_buffer) || (std::strcmp(argv[3], "x") && std::strcmp(argv[3], "y"))) {
+      std::fprintf(stderr, "usage: %s --pillar-s|--pillar-m|--pillar-l|--pillar-xl output.bin x|y [--double-buffer|--in-place|--steps N]\n", argv[0]);
       return 1;
     }
     positional = {argv[1], argv[2]};
@@ -37,7 +49,7 @@ int main(int argc, char** argv) {
     dx = grid.dx;
     wavelength = pillar::wavelength;
     bandwidth = .2;
-    h_offset = .874773204f; // Yee half-cell delay in units of dt for both grids
+    h_offset = .874773204f; // Yee half-cell delay in units of dt for all grids
     dt = float(.99 / std::sqrt(3.) * dx / pillar::speed);
     omega = float(2 * pillar::pi) * float(pillar::speed / wavelength);
   }
@@ -99,7 +111,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
-  int steps = native ? grid.steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
+  int steps = native ? native_steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
   fdtdx_cuda::CaseData input_case;
   std::string input_error;
@@ -476,6 +488,8 @@ int main(int argc, char** argv) {
     if (have_detector) {
       if (xl) {
         supercell::detector<<<2,1024,0,stream>>>(dE,dphasor,dphase,it);
+      } else if (plane_detector && nx == 160 && ny == 160) {
+        large_plane_phasor<<<2,1024,0,stream>>>(dE,dphasor,dphase,monitor_z,nz,it);
       } else if (plane_detector) {
         // The 40 x 40 reduction uses four warps per polarization.
         plane_phasor_kernel<<<2,plane == 1600 ? 128 : 416,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
