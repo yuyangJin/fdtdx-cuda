@@ -205,14 +205,22 @@ __global__ void update_global_q_sparse_z_profile(
     float* __restrict__ field_out, float* __restrict__ psi_out,
     const float* __restrict__ source, int source_z, int source_step,
     int source_plane, int nx, int ny, int nz_global, int domain_offset,
-    int owned, int nz_local, float c) {
-  const int q_global = blockIdx.x * blockDim.x + threadIdx.x;
+    int owned, int nz_local, float c, bool compact_blocks = false) {
   const int plane = nx * ny;
   const int n_global = plane * nz_global;
-  if (q_global >= n_global) return;
+  int q_global, p;
+  if (compact_blocks) {
+    p = blockIdx.y;
+    const int local_k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= plane || local_k >= owned) return;
+    q_global = p * nz_global + domain_offset + local_k;
+  } else {
+    q_global = blockIdx.x * blockDim.x + threadIdx.x;
+    if (q_global >= n_global) return;
+    p = q_global / nz_global;
+  }
   const int k = q_global % nz_global;
   if (k < domain_offset || k >= domain_offset + owned) return;
-  const int p = q_global / nz_global;
   const int i = p / ny, j = p - i * ny;
   const int lk = k - domain_offset + 1;
   const int q = p * nz_local + lk;

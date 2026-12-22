@@ -3,6 +3,7 @@
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -127,17 +128,20 @@ void allocate_part(Part& part, int device, int offset, int owned,
   check(cudaMemcpy(part.src_h, source_h.data(), source_bytes, cudaMemcpyHostToDevice), "copy source H");
 }
 
-void launch(Part& p, bool electric, int source_z, int source_step, int nx, int ny, int nz) {
+void launch(Part& p, bool electric, int source_z, int source_step, int nx, int ny, int nz,
+            bool compact_blocks) {
   check(cudaSetDevice(p.device), "set launch device");
-  const int n = p.plane * nz, blocks = (n + 127) / 128;
+  const dim3 grid = compact_blocks
+      ? dim3((p.owned + 127) / 128, p.plane, 1)
+      : dim3((p.plane * nz + 127) / 128, 1, 1);
   if (electric)
-    domain_decomp::update_global_q_sparse_z_profile<true><<<blocks,128>>>(
+    domain_decomp::update_global_q_sparse_z_profile<true><<<grid,128>>>(
         p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,
-        source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+        source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,compact_blocks);
   else
-    domain_decomp::update_global_q_sparse_z_profile<false><<<blocks,128>>>(
+    domain_decomp::update_global_q_sparse_z_profile<false><<<grid,128>>>(
         p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,
-        source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+        source_z,source_step,p.plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,compact_blocks);
   check(cudaGetLastError(), "launch domain source kernel");
   check(cudaDeviceSynchronize(), "sync domain source kernel");
 }
@@ -186,6 +190,7 @@ int main(int argc, char** argv) {
   const std::string case_path = argc > 1 ? argv[1] : "/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_case.bin";
   const std::string source_path = argc > 2 ? argv[2] : "/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_source.bin";
   const int steps = argc > 3 ? std::atoi(argv[3]) : 128;
+  const bool compact_blocks = argc < 5 || std::strcmp(argv[4], "full") != 0;
   fdtdx_cuda::CaseData state; fdtdx_cuda::SourceData source; std::string error;
   if (!fdtdx_cuda::read_case_file(case_path, state, &error) ||
       !fdtdx_cuda::read_source_file(source_path, source, &error)) {
@@ -219,18 +224,20 @@ int main(int argc, char** argv) {
   const int split=nz/2; Part parts[2]; allocate_part(parts[0],0,0,split,state,material,material_values,src_e,src_h,source_bytes); allocate_part(parts[1],1,split,nz-split,state,material,material_values,src_e,src_h,source_bytes);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess && p0!=cudaErrorPeerAccessAlreadyEnabled) check(p0,"peer 0"); check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess && p1!=cudaErrorPeerAccessAlreadyEnabled) check(p1,"peer 1");
   const int blocks=(n+127)/128;
+  const auto start = std::chrono::steady_clock::now();
   for(int step=0;step<steps;++step){
     check(cudaSetDevice(0),"ref E device"); update_e_kernel<true,true,true,ProfileStorage::Constant,false><<<blocks,128,3*128*sizeof(float)>>>(rh,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,dsrc_e,source.source_z,plane,step,nx,ny,nz,kC,kEta0,false); check(cudaDeviceSynchronize(),"ref E sync");
-    launch(parts[0],true,source.source_z,step,nx,ny,nz); launch(parts[1],true,source.source_z,step,nx,ny,nz);
+    launch(parts[0],true,source.source_z,step,nx,ny,nz,compact_blocks); launch(parts[1],true,source.source_z,step,nx,ny,nz,compact_blocks);
     exchange_component_plane(parts[0],parts[1],parts[0].e,parts[1].e,split,0); exchange_component_plane(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
     check(cudaSetDevice(0),"ref H device"); update_h_kernel<true,true,true,ProfileStorage::Constant,false><<<blocks,128,3*128*sizeof(float)>>>(re,nullptr,nullptr,nullptr,nullptr,rh,nullptr,nullptr,rh,rph,dsrc_h,source.source_z,plane,step,nx,ny,nz,kC,kEta0); check(cudaDeviceSynchronize(),"ref H sync");
-    launch(parts[0],false,source.source_z,step,nx,ny,nz); launch(parts[1],false,source.source_z,step,nx,ny,nz); exchange_component_plane(parts[0],parts[1],parts[0].h,parts[1].h,split,0); exchange_component_plane(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+    launch(parts[0],false,source.source_z,step,nx,ny,nz,compact_blocks); launch(parts[1],false,source.source_z,step,nx,ny,nz,compact_blocks); exchange_component_plane(parts[0],parts[1],parts[0].h,parts[1].h,split,0); exchange_component_plane(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
   }
   std::vector<float> refE(3*n),refH(3*n),gotE(3*n),gotH(3*n); check(cudaSetDevice(0),"read ref"); check(cudaMemcpy(refE.data(),re,refE.size()*sizeof(float),cudaMemcpyDeviceToHost),"read ref E"); check(cudaMemcpy(refH.data(),rh,refH.size()*sizeof(float),cudaMemcpyDeviceToHost),"read ref H"); gather(parts[0],parts[0].e,nz,gotE); gather(parts[1],parts[1].e,nz,gotE); gather(parts[0],parts[0].h,nz,gotH); gather(parts[1],parts[1].h,nz,gotH);
   const size_t no_diff = static_cast<size_t>(-1); size_t ed=no_diff,hd=no_diff;
   for(size_t i=0;i<refE.size();++i) if(std::memcmp(&refE[i],&gotE[i],sizeof(float))!=0){ed=i;break;}
   for(size_t i=0;i<refH.size();++i) if(std::memcmp(&refH[i],&gotH[i],sizeof(float))!=0){hd=i;break;}
-  std::printf("component_source_bitwise=%s E=%s H=%s steps=%d\n",(ed==no_diff&&hd==no_diff)?"passed":"failed",ed==no_diff?"passed":"failed",hd==no_diff?"passed":"failed",steps);
+  const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  std::printf("component_source_bitwise=%s E=%s H=%s steps=%d compact_blocks=%s elapsed_ms=%.3f\n",(ed==no_diff&&hd==no_diff)?"passed":"failed",ed==no_diff?"passed":"failed",hd==no_diff?"passed":"failed",steps,compact_blocks?"true":"false",elapsed_ms);
   if(ed!=no_diff) std::printf("first_E_diff index=%zu ref=%.9g got=%.9g\n",ed,refE[ed],gotE[ed]);
   if(hd!=no_diff) std::printf("first_H_diff index=%zu ref=%.9g got=%.9g\n",hd,refH[hd],gotH[hd]);
   destroy(parts[0]); destroy(parts[1]); cudaFree(re);cudaFree(rh);cudaFree(rpe);cudaFree(rph);cudaFree(rm);cudaFree(dsrc_e);cudaFree(dsrc_h); return (ed!=no_diff||hd!=no_diff)?1:0;
