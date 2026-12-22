@@ -49,6 +49,15 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | 真实 M z 域验证 | `fdtd_M_full_case.bin`，80×80×600，16,784 步 | 双域 plane-major E/H 与 full-domain CUDA reference 逐位一致 | 单 GPU reference 4.030--4.046 s，双 GPU async 3.533--3.544 s，约 1.14 倍。计时包含 kernel、halo 和 host 调度，不包含 case 文件读取和显存初始化。当前 native time-block 约 2.49 s，因此该路径仍是探索性多 GPU方案 |
 | 真实 M domain kernel 资源 | A100 `sm_80`，`nvcc -O3 --fmad=false -Xptxas=-v` | E/H domain kernel 无 spill | interleaved E 使用 32 registers，H 使用 30 registers，均为 0 spill。资源占用不是当前 domain 原型的主要限制 |
 
+### source 注入实验边界
+
+曾把原始 M source binary 接入 plane-major domain kernel。第 1--64 步与
+full-domain CUDA reference 逐位一致，第 67 步开始出现约 `1e-32` 的 E/H
+差异，首个差异位于 source 传播后的内部网格点，source plane 本身没有直接
+差异。该实验已回退，没有进入正式代码或 speedup 统计。原因是 interleaved
+布局下的浮点执行顺序还没有证明与 reference 完全相同。source/detector 接入
+必须先解决这一问题，再进行生产集成。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。
