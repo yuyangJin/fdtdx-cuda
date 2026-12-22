@@ -78,14 +78,17 @@ __device__ __forceinline__ float read_inv_eps_profile(const float* inv_eps, cons
   return inv_eps[component * n + q];
 }
 
-template <bool UseZProfile, bool SparsePsi = false>
-__global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi, const float* __restrict__ b,
-                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E,
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false>
+__global__ void update_e_kernel(const float* __restrict__ H, const float* __restrict__ psi_in, const float* __restrict__ b,
+                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ E_in,
                                 const float* __restrict__ inv_eps, const unsigned char* __restrict__ material_id,
                                 const float* __restrict__ sigma_e,
                                 float* __restrict__ E_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0, bool material_first = false) {
+  // Neighbor reads use the opposite field. Each thread owns its local field and psi.
+  const float* E = InPlace ? E_out : E_in;
+  const float* psi = InPlace ? psi_out : psi_in;
   extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;
@@ -151,13 +154,16 @@ __global__ void update_e_kernel(const float* __restrict__ H, const float* __rest
   E_out[2*N+q] = ev; if (src != nullptr && k == src_z) E_out[2*N+q] += src[(time_step*3+2)*plane + (plane == 1 ? 0 : i*ny+j)];
 }
 
-template <bool UseZProfile, bool SparsePsi = false>
-__global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi, const float* __restrict__ b,
-                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H,
+template <bool UseZProfile, bool SparsePsi = false, bool InPlace = false>
+__global__ void update_h_kernel(const float* __restrict__ E, const float* __restrict__ psi_in, const float* __restrict__ b,
+                                const float* __restrict__ a, const float* __restrict__ invk, const float* __restrict__ H_in,
                                 const float* __restrict__ inv_mu, const float* __restrict__ sigma_h,
                                 float* __restrict__ H_out, float* __restrict__ psi_out,
                                 const float* __restrict__ src, int src_z, int plane, int time_step,
                                 int nx, int ny, int nz, float c, float eta0) {
+  // Neighbor reads use the opposite field. Each thread owns its local field and psi.
+  const float* H = InPlace ? H_out : H_in;
+  const float* psi = InPlace ? psi_out : psi_in;
   extern __shared__ float tile[];
   int q = blockIdx.x * blockDim.x + threadIdx.x;
   int n = nx * ny * nz;

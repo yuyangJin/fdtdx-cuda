@@ -12,7 +12,7 @@ cp build/fdtd_step_kernel "$tmp/"
 cd "$tmp"
 run_native() {
   echo "native size=${3:-m} pol=$1"
-  time PATH=/usr/bin:/bin ./fdtd_step_kernel --pillar-"${3:-m}" state "$1"
+  time PATH=/usr/bin:/bin ./fdtd_step_kernel --pillar-"${3:-m}" state "$1" ${4:+"$4"}
   cat state state.phasor | cmp - "$root/tests/data/$2"
   echo "state_and_phasor_bitwise_equal=true"
   rm state state.phasor
@@ -26,6 +26,14 @@ run_file() {
   cat state state.phasor | cmp - "$root/tests/data/upstream_m.bin"
   rm state state.phasor
 }
+if [[ ${1:-} == --buffers ]]; then
+  for size in s m; do
+    for mode in --double-buffer --in-place --in-place --double-buffer --double-buffer --in-place; do
+      run_native x "upstream_${size}.bin" "$size" "$mode"
+    done
+  done
+  exit 0
+fi
 if [[ ${1:-} == --xl ]]; then
   run_native x upstream_xl.bin xl
   run_native y upstream_xl_y.bin xl
