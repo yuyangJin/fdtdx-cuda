@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -26,6 +27,8 @@ struct Part {
   float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
   float *a = nullptr, *b = nullptr;
   unsigned char* material = nullptr;
+  cudaStream_t stream = nullptr;
+  cudaEvent_t ready = nullptr;
 };
 
 std::vector<float> local_interleaved(const std::vector<float>& full, int offset, int owned) {
@@ -75,6 +78,8 @@ void allocate_part(Part& part, int device, int offset, int owned,
                    const std::vector<float>& profile_b) {
   part.device = device; part.offset = offset; part.owned = owned; part.local_nz = owned + 2;
   check(cudaSetDevice(device), "set device");
+  check(cudaStreamCreateWithFlags(&part.stream, cudaStreamNonBlocking), "create domain stream");
+  check(cudaEventCreateWithFlags(&part.ready, cudaEventDisableTiming), "create domain event");
   const auto e = local_interleaved(full_e, offset, owned);
   const auto h = local_interleaved(full_h, offset, owned);
   const std::vector<float> psi(6 * plane * part.local_nz, 0.0f);
@@ -115,12 +120,45 @@ void launch(Part& part, bool electric) {
   check(cudaDeviceSynchronize(), "sync plane-major domain kernel");
 }
 
+void launch_async(Part& part, bool electric) {
+  check(cudaSetDevice(part.device), "set async launch device");
+  const int n = plane * part.local_nz;
+  const int blocks = (n + 127) / 128;
+  if (electric)
+    domain_decomp::update_interleaved_z_profile<true><<<blocks, 128, 0, part.stream>>>(
+        part.h, part.pe, part.a, part.b, part.e, part.h, part.material,
+        part.e, part.pe, nx, ny, part.local_nz, c);
+  else
+    domain_decomp::update_interleaved_z_profile<false><<<blocks, 128, 0, part.stream>>>(
+        part.e, part.ph, part.a, part.b, part.e, part.h, part.material,
+        part.h, part.ph, nx, ny, part.local_nz, c);
+  check(cudaGetLastError(), "launch async plane-major kernel");
+  check(cudaEventRecord(part.ready, part.stream), "record async domain event");
+}
+
+void launch_both_async(Part& first, Part& second, bool electric) {
+  std::thread first_thread([&] { launch_async(first, electric); });
+  std::thread second_thread([&] { launch_async(second, electric); });
+  first_thread.join();
+  second_thread.join();
+}
+
 void exchange(Part& from, Part& to, float* from_field, float* to_field,
               int from_k, int to_k) {
   const size_t bytes = static_cast<size_t>(3 * plane) * sizeof(float);
   check(cudaMemcpyPeer(to_field + static_cast<size_t>(3 * to_k * plane), to.device,
                        from_field + static_cast<size_t>(3 * from_k * plane), from.device,
                        bytes), "copy contiguous halo");
+}
+
+void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
+                    int from_k, int to_k) {
+  const size_t bytes = static_cast<size_t>(3 * plane) * sizeof(float);
+  check(cudaSetDevice(to.device), "set async halo destination");
+  check(cudaStreamWaitEvent(to.stream, from.ready, 0), "wait source domain event");
+  check(cudaMemcpyPeerAsync(to_field + static_cast<size_t>(3 * to_k * plane), to.device,
+                            from_field + static_cast<size_t>(3 * from_k * plane), from.device,
+                            bytes, to.stream), "copy async contiguous halo");
 }
 
 void gather(const Part& part, const float* device_field, std::vector<float>& out) {
@@ -137,7 +175,8 @@ void gather(const Part& part, const float* device_field, std::vector<float>& out
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  const bool async_mode = argc > 1 && std::strcmp(argv[1], "async") == 0;
   int count = 0;
   check(cudaGetDeviceCount(&count), "get device count");
   if (count < 2) return 3;
@@ -188,20 +227,44 @@ int main() {
     check(cudaSetDevice(0), "reference E device");
     update_e_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<blocks,128>>>(
         rh,nullptr,rb,ra,nullptr,nullptr,nullptr,rm,nullptr,re,rpe,nullptr,-1,plane,step,nx,ny,nz,c,376.730313668f,true);
-    launch(parts[1], true); launch(parts[0], true);
+    if (async_mode) {
+      check(cudaDeviceSynchronize(), "sync reference E before async domains");
+      launch_both_async(parts[0], parts[1], true);
+    } else {
+      launch(parts[1], true); launch(parts[0], true);
+    }
     auto start = std::chrono::steady_clock::now();
-    exchange(parts[0],parts[1],parts[0].e,parts[1].e,8,0);
-    exchange(parts[1],parts[0],parts[1].e,parts[0].e,1,9);
+    if (async_mode) {
+      exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,8,0);
+      exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,9);
+    } else {
+      exchange(parts[0],parts[1],parts[0].e,parts[1].e,8,0);
+      exchange(parts[1],parts[0],parts[1].e,parts[0].e,1,9);
+    }
     halo_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     check(cudaSetDevice(0), "reference H device");
     update_h_kernel<true,true,true,ProfileStorage::GlobalCPML,true><<<blocks,128>>>(
         re,nullptr,rb,ra,nullptr,rh,nullptr,nullptr,rh,rph,nullptr,-1,plane,step,nx,ny,nz,c,376.730313668f);
-    launch(parts[1], false); launch(parts[0], false);
+    if (async_mode) {
+      check(cudaDeviceSynchronize(), "sync reference H before async domains");
+      launch_both_async(parts[0], parts[1], false);
+    } else {
+      launch(parts[1], false); launch(parts[0], false);
+    }
     start = std::chrono::steady_clock::now();
-    exchange(parts[0],parts[1],parts[0].h,parts[1].h,8,0);
-    exchange(parts[1],parts[0],parts[1].h,parts[0].h,1,9);
+    if (async_mode) {
+      exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,8,0);
+      exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,9);
+    } else {
+      exchange(parts[0],parts[1],parts[0].h,parts[1].h,8,0);
+      exchange(parts[1],parts[0],parts[1].h,parts[0].h,1,9);
+    }
     halo_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
   }
+  check(cudaSetDevice(parts[0].device), "sync final domain 0");
+  check(cudaStreamSynchronize(parts[0].stream), "sync final domain stream 0");
+  check(cudaSetDevice(parts[1].device), "sync final domain 1");
+  check(cudaStreamSynchronize(parts[1].stream), "sync final domain stream 1");
   std::vector<float> ref_e(e.size()), ref_h(h.size()), got_e(e.size()), got_h(h.size());
   check(cudaSetDevice(0), "read ref");
   check(cudaMemcpy(ref_e.data(), re, ref_e.size()*sizeof(float), cudaMemcpyDeviceToHost), "read ref E");
@@ -210,8 +273,14 @@ int main() {
   gather(parts[0], parts[0].h, got_h); gather(parts[1], parts[1].h, got_h);
   const bool e_equal = std::memcmp(ref_e.data(), got_e.data(), ref_e.size()*sizeof(float)) == 0;
   const bool h_equal = std::memcmp(ref_h.data(), got_h.data(), ref_h.size()*sizeof(float)) == 0;
-  std::printf("plane_major_state_bitwise=%s E=%s H=%s halo_host_ms=%.3f\n",
+  std::printf("plane_major_state_bitwise=%s E=%s H=%s mode=%s halo_host_ms=%.3f\n",
               e_equal && h_equal ? "passed" : "failed", e_equal ? "passed" : "failed",
-              h_equal ? "passed" : "failed", halo_ms);
+              h_equal ? "passed" : "failed", async_mode ? "async" : "sync", halo_ms);
+  check(cudaSetDevice(parts[0].device), "destroy domain 0");
+  check(cudaEventDestroy(parts[0].ready), "destroy event 0");
+  check(cudaStreamDestroy(parts[0].stream), "destroy stream 0");
+  check(cudaSetDevice(parts[1].device), "destroy domain 1");
+  check(cudaEventDestroy(parts[1].ready), "destroy event 1");
+  check(cudaStreamDestroy(parts[1].stream), "destroy stream 1");
   return e_equal && h_equal ? 0 : 1;
 }

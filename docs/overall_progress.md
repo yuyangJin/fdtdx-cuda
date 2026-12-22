@@ -43,6 +43,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | packed halo transfer | 当前分支 `98288d0` | 逐位结果保持一致 | 将每次 halo 的 3×nx×ny 个分散 copy 改为 GPU pack + 单次 peer copy + unpack。4 步测例的 halo host 时间从 26.6--27.2 ms 降到 0.61--0.63 ms，约 43 倍。该数字只代表通信部分 |
 | 双 GPU z 域并发基准 | 探索性测试，未纳入正式 speedup | 逐位结果保持一致 | 在 8×8×16 小测例、1,000 步上，单 GPU 约 14.65 ms，当前双域约 316--318 ms。小网格下 kernel launch、pack/unpack 和同步开销远大于计算，因此该实现不能作为生产多 GPU 路径 |
 | plane-major z 域布局 | 当前分支 `feat#136-plane-major-domain-layout` | 双 A100、E/H 逐位一致 | 局部字段改成 `[z][x,y][component]`，halo 可直接连续传输。三次通信测量 0.152--0.156 ms，约为 packed 方案的四分之一。尚未集成生产 CLI |
+| stream/event halo 原型 | 当前分支 `feat#137-async-domain-halo` | sync/async 两种路径均逐位一致 | 使用 CUDA event 保证 halo 的生产和消费顺序。当前 8×8×16 小测例 wall time 约 3.4--3.7 s，与同步路径 3.4--3.5 s 重叠，尚未形成稳定收益 |
 
 ## 已测试但没有纳入正式代码的方案
 
