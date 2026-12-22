@@ -1322,3 +1322,17 @@ CUDA event 统计的场推进时间为 43.482 ms → 67.614 ms，约 1.55× kern
 作业在 octave A100 上用完整 M case 运行 128 步，sparse kernel 中位数由
 42.63 ms 降到 40.02 ms，约 **1.06× kernel-only 加速**。初始化、状态回传和
 文件 I/O 未计入该数值。
+
+## #93 · 并行化保持 bitwise 的平面 detector 插值
+
+完整 M 输入、16,784 步、source 和 fast detector 在 octave A100 上测试。原路径
+每个时间步由一个线程串行完成 6,400 个平面点的 Yee 插值，新的路径让 256
+线程并行计算插值值，再由一个线程按原始点序完成 float32 累加。因此并行化了
+插值和全局内存读取，同时保留了 reference 的加法顺序。
+
+三次 kernel 时间为 7.342、7.339、7.315 s，平均约 7.332 s。之前同一输入的
+serial fast-detector kernel 时间约 31.523 s，约 **4.30× kernel-only 加速**。
+这仍包含逐时间步的 detector 写入，完整 wall time、初始化和输出不应与该数字混用。
+
+257 步 source+detector 对照中，serial 和新的 fast detector 的完整状态文件与
+phasor 文件均逐字节相同。

@@ -390,6 +390,27 @@ __global__ void phasor_record_kernel(const float* E, float* records,
 
 }
 
+// Sum the recorded interpolation values in the original q0 order. The
+// interpolation is parallel, while the final float32 accumulation remains
+// serial and therefore preserves the reference detector rounding.
+__global__ void phasor_finalize_records_kernel(const float* records, float* phasor,
+                                                const float* phase, int time_step,
+                                                int plane) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  float sx = 0.0f, sy = 0.0f;
+  for (int q = 0; q < plane; ++q) {
+    sx += records[2 * q];
+    sy += records[2 * q + 1];
+  }
+  const float scale = 1.0f / static_cast<float>(plane);
+  const float c = phase[2 * time_step];
+  const float s = phase[2 * time_step + 1];
+  phasor[0] += (sx * scale) * c;
+  phasor[1] += (sx * scale) * s;
+  phasor[2] += (sy * scale) * c;
+  phasor[3] += (sy * scale) * s;
+}
+
 // Optional precision diagnostic.  One thread copies the state of one cell
 // after each complete E/H update into a compact time-major trace.  The normal
 // runtime does not allocate or launch this kernel unless --trace-cell is set.

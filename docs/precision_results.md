@@ -1091,3 +1091,11 @@ source、detector、退化网格、stream/graph 和 128 步 M 案例均以未修
 0.6.2 为 reference。所有 E、H、psi_E、psi_H 与 detector 结果均为
 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。M 案例的 sparse
 路径与强制 dense 路径也逐字节相同。非 z-profile 输入仍走原 dense 路径。
+
+## #93 · 并行 detector 精度回归
+
+新的 fast detector 采用并行插值和串行有序归约。本次 A100 作业的
+`tests/run_detector_precision.sh` 通过，随机 CPML/source 输入和多个退化网格
+均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。完整 M
+案例 257 步中，serial 与 fast detector 的 E、H、psi_E、psi_H 状态和复数
+phasor 文件均 `cmp` 逐字节相同。reference 仍是未修改 fdtdx 0.6.2。

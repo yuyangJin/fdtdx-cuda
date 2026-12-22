@@ -505,7 +505,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       detector_clock<<<(steps+255)/256,256>>>(dphase, steps, dt, omega);
       CUDA_OK(cudaGetLastError());
     }
-    if (fast_detector) CUDA_OK(cudaMalloc((void**)&dpartial,detector_blocks*4*nf));
+    if (fast_detector) CUDA_OK(cudaMalloc((void**)&drecord,2ull*plane*nf));
     if (record_detector) CUDA_OK(cudaMalloc((void**)&drecord,(size_t)steps*plane*2*nf));
   }
   const int trace_q = trace_enabled ? (trace_i * ny + trace_j) * nz + trace_k : -1;
@@ -766,13 +766,12 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       if (plane_detector) {
         measure_plane(it);
       } else if (fast_detector) {
-        // Keep the detector's float32 accumulation order identical to the
-        // reference detector. A parallel reduction changes rounding and
-        // changes the reported phasor even when the FDTD state is unchanged.
-        // The field update remains fully parallel, while this precision-
-        // preserving detector path uses the same deterministic reduction as
-        // the default detector.
-        phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
+        // Interpolate all plane points in parallel. The final one-thread sum
+        // reads q0 in the original order and preserves float32 rounding.
+        phasor_record_kernel<<<detector_blocks,256,0,stream>>>(
+            dE,drecord,monitor_z,nx,ny,nz,0);
+        phasor_finalize_records_kernel<<<1,1,0,stream>>>(
+            drecord,dphasor,dphase,it,plane);
       } else if (record_detector) {
         phasor_record_kernel<<<detector_blocks,256,0,stream>>>(dE,drecord,monitor_z,nx,ny,nz,it);
       } else phasor_kernel<<<1,1,0,stream>>>(dE,dphasor,dphase,monitor_z,nx,ny,nz,it);
