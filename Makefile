@@ -5,7 +5,7 @@ CXX ?= g++
 CXXFLAGS ?= -O3 -std=c++17
 
 .PHONY: all clean
-all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a
+all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a build/bic_transmission
 
 build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/bic.cuh src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
@@ -59,3 +59,7 @@ build/bic_material: tests/bic_material.cu src/cuda/bic.cuh src/cuda/pillar.cuh s
 
 build/bic_detector: tests/bic_detector.cu src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@
+
+build/bic_transmission: src/tools/bic_transmission.cpp
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -ffp-contract=off $< -o $@

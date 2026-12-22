@@ -364,3 +364,39 @@ srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_bic_fi
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/original_bic.py 40 both
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/run_bic.sh s
 ```
+
+### 计算相对透射率并导出 CSV
+
+两次仿真使用同一网格、同一入射波与同一偏振。C++ 程序按波长读取两份
+.phasor，对指定电场分量计算 |双条复振幅 / 空基底复振幅|²。结果为
+351 行波长（nm）与相对透射率，包含表头。所选空基底分量为零时拒绝导出。
+例如 x 偏振入射的例子应使用 x 分量。纯 C++/CUDA 主程序和后处理均由
+make 或 CMake 构建，不需要原版参考数据。
+
+```bash
+source scripts/load_env.sh
+make -j2
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=4G build/bic_transmission build/bars.bin.phasor build/empty.bin.phasor x build/spectrum.csv
+```
+
+[交互式透射谱](docs/bic_material.html)提供 S、M 两档采样值。
+以下验证命令分别核对 S 的 CSV、在同一张卡上测量从启动到导出 CSV 的耗时。
+第一条需要先运行上文的 S 参考生成和 tests/run_bic.sh s。
+
+```bash
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_transmission.py 40
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 tests/benchmark_bic.sh
+```
+
+M 的两份原版参考分别申请一个作业，避免两次传播合计超过时限。
+在此机器上单次原版从启动到结束约 585 秒，接近 600 秒上限。
+
+```bash
+source scripts/load_env.sh
+mkdir -p tests/data
+for name in empty bars; do
+  srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=48G -c8 python tests/original_bic.py 80 "$name"
+done
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/run_bic.sh m
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=12G python tests/check_bic_transmission.py 80
+```

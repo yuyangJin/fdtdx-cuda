@@ -43,3 +43,6 @@ target_compile_options(fdtd_case_generator PRIVATE -O3)
 
 add_executable(stepper_isolation tests/stepper_isolation.cpp)
 target_link_libraries(stepper_isolation PRIVATE fdtd_cuda_stepper)
+
+add_executable(bic_transmission src/tools/bic_transmission.cpp)
+target_compile_options(bic_transmission PRIVATE -O3 -ffp-contract=off)
