@@ -10,7 +10,9 @@
 #include "bic_empty.cuh"
 #include "supercell.cuh"
 #include "time_block.cuh"
-int main(int argc, char** argv) {
+#include "fdtdx_cuda/bic_transmission.hpp"
+
+static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spectrum_out = nullptr) {
   bool gaussian = false;
   int src_z = -1;
   double dx = 0, wavelength = 0, bandwidth = 0;
@@ -747,6 +749,11 @@ int main(int argc, char** argv) {
     } else {
       CUDA_OK(cudaMemcpy(ph.data(),dphasor,phasor_size*nf,cudaMemcpyDeviceToHost));
     }
+    if (spectrum_out) {
+      static_assert(bic::output_floats == std::tuple_size<fdtdx_cuda::Spectrum>::value);
+      if (!spectrum) return 1;
+      std::copy(ph.begin(), ph.end(), spectrum_out->begin());
+    }
     std::ofstream po(std::string(positional[1])+".phasor",std::ios::binary);
     po.write(reinterpret_cast<const char*>(ph.data()),phasor_size*nf);
     po.close();
@@ -827,4 +834,27 @@ int main(int argc, char** argv) {
   if (graph_pair_exec != nullptr) cudaGraphExecDestroy(graph_pair_exec);
   if (graph_tail_exec != nullptr) cudaGraphExecDestroy(graph_tail_exec);
   cudaEventDestroy(ev0); cudaEventDestroy(ev1); cudaStreamDestroy(stream); cudaFree(dE); cudaFree(dH); cudaFree(dpE); cudaFree(dpH); cudaFree(da); if (!native) cudaFree(db); cudaFree(dik); cudaFree(die); cudaFree(dim); cudaFree(dse); cudaFree(dsh); if (!in_place) { cudaFree(dEo); cudaFree(dHo); cudaFree(dpEo); cudaFree(dpHo); } cudaFree(dsrc_e); cudaFree(dsrc_h); cudaFree(dphase); cudaFree(d_omega); cudaFree(dphasor); cudaFree(dpartial); cudaFree(drecord); cudaFree(dtrace); cudaFree(d_material_id); return 0;
+}
+
+int main(int argc, char** argv) {
+  const bool pair_s = argc > 1 && !std::strcmp(argv[1],"--bic-pair-s");
+  const bool pair_m = argc > 1 && !std::strcmp(argv[1],"--bic-pair-m");
+  if (!pair_s && !pair_m) return simulate(argc,argv);
+  if ((argc != 4 && argc != 6) || (argc == 6 && std::strcmp(argv[4],"--tilt-deg")) ||
+      !*argv[2]) {
+    std::fprintf(stderr,"usage: %s --bic-pair-s|--bic-pair-m prefix x|y [--tilt-deg angle]\n",argv[0]);
+    return 1;
+  }
+
+  // Validate the user-specified geometry first. Each run creates fresh
+  // zero fields, source, detector and CPML state in the same CUDA context.
+  const char* mode = pair_s ? "--bic-s" : "--bic-m";
+  const std::string prefix(argv[2]);
+  const auto bars_path = prefix + ".bars", empty_path = prefix + ".empty";
+  const char* bars_args[] = {argv[0], mode, bars_path.c_str(), argv[3],
+                             "--tilt-deg", argc == 6 ? argv[5] : nullptr};
+  const char* empty_args[] = {argv[0], mode, empty_path.c_str(), argv[3], "--empty"};
+  fdtdx_cuda::Spectrum bars{}, empty{};
+  if (simulate(argc,bars_args,&bars) || simulate(5,empty_args,&empty)) return 1;
+  return fdtdx_cuda::write_transmission(bars,empty,argv[3][0],prefix+".csv");
 }

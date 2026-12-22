@@ -17,7 +17,7 @@ add_executable(fdtd_step_kernel src/cuda/fdtd_step_kernel.cu)
 target_include_directories(fdtd_step_kernel PRIVATE include)
 target_link_libraries(fdtd_step_kernel PRIVATE fdtd_case_io)
 target_compile_options(fdtd_step_kernel PRIVATE
-  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --fmad=false>)
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --fmad=false -Xcompiler=-ffp-contract=off>)
 set_target_properties(fdtd_step_kernel PROPERTIES
   CUDA_SEPARABLE_COMPILATION ON)
 
@@ -45,4 +45,5 @@ add_executable(stepper_isolation tests/stepper_isolation.cpp)
 target_link_libraries(stepper_isolation PRIVATE fdtd_cuda_stepper)
 
 add_executable(bic_transmission src/tools/bic_transmission.cpp)
+target_include_directories(bic_transmission PRIVATE include)
 target_compile_options(bic_transmission PRIVATE -O3 -ffp-contract=off)

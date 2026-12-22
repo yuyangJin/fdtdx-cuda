@@ -30,6 +30,10 @@ np.savetxt(out/"ref.csv", np.column_stack([bic_wavelengths(),transmission]),
            fmt=["%.1f","%.9g"],delimiter=",",header="wavelength_nm,T_rel",comments="")
 PY
 run_cuda() {
+  if [[ ${BIC_PAIR:-0} == 1 ]]; then
+    build/fdtd_step_kernel --bic-pair-s "$tmp/run" x
+    return
+  fi
   build/fdtd_step_kernel --bic-s "$tmp/empty" x --empty
   build/fdtd_step_kernel --bic-s "$tmp/bars" x
   build/bic_transmission "$tmp/bars.phasor" "$tmp/empty.phasor" x "$tmp/out.csv"
@@ -37,6 +41,13 @@ run_cuda() {
 for round in 1 2 3; do
   echo "cuda=$round"
   time run_cuda
+  if [[ ${BIC_PAIR:-0} == 1 ]]; then
+    for name in empty bars; do
+      mv "$tmp/run.$name" "$tmp/$name"
+      mv "$tmp/run.$name.phasor" "$tmp/$name.phasor"
+    done
+    mv "$tmp/run.csv" "$tmp/out.csv"
+  fi
   for name in empty bars; do
     cmp "$tmp/$name.phasor" "$tmp/$name.ref"
     rm "$tmp/$name" "$tmp/$name.phasor"

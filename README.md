@@ -445,3 +445,33 @@ source scripts/load_env.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/benchmark_small_planes.sh
 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_pillar_widths.py s y
 ```
+
+### 单进程计算相对透射光谱
+
+探测器先记录双条结构的透射电场，再用相同入射脉冲照射空基底。
+每个波长上，将同偏振的双条复振幅除以空基底复振幅，取模的平方。
+两个算例在同一张卡上依次运行，分别从零场开始。相除时直接读取
+内存中的复振幅，仍然写出两份完整场、两份复振幅和 CSV。
+
+```bash
+source scripts/load_env.sh
+make -j2 build/fdtd_step_kernel
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G build/fdtd_step_kernel --bic-pair-s build/sample x
+```
+
+输出为 `build/sample.bars`、`build/sample.empty`、各自附加
+`.phasor` 的复振幅文件和 `build/sample.csv`。S 使用 10 nm 网格，
+M 使用 5 nm 网格，请将参数换成 `--bic-pair-m`。末尾可以指定
+`--tilt-deg -9.5` 改变双条倾角。默认角度为 12°，支持 x 或 y 偏振。
+原先分别执行两个算例和 `bic_transmission` 的入口继续保留。
+
+以下验证使用上文的原版光谱及区间终点文件。前两项对照完整场和输出文件，
+第三项计时，最后一项从原版重新生成斜条 y 偏振参考。
+
+```bash
+make -j2 build/bic_transmission
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_bic_pair.sh s
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=16G tests/check_bic_pair.sh m
+BIC_PAIR=1 srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 tests/benchmark_bic.sh
+srun -N1 -n1 -p octave --gres=gpu:a100:1 --mem=36G -c6 python tests/check_pair_fields.py y -9.5
+```

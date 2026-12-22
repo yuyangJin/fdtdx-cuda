@@ -7,9 +7,9 @@ CXXFLAGS ?= -O3 -std=c++17
 .PHONY: all clean
 all: build/fdtd_step_kernel build/fdtd_case_generator build/libfdtd_cuda_stepper.a build/bic_transmission
 
-build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu src/cuda/bic_empty.cuh src/cuda/bic.cuh src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
+build/fdtd_step_kernel: src/cuda/fdtd_step_kernel.cu include/fdtdx_cuda/bic_transmission.hpp src/cuda/bic_empty.cuh src/cuda/bic.cuh src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/gaussian_plane.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp src/cuda/supercell.cuh src/cuda/time_block.cuh build/fdtd_case_io.o build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
-	$(NVCC) $(NVCCFLAGS) $< build/fdtd_case_io.o -Iinclude -o $@
+	$(NVCC) $(NVCCFLAGS) -Xcompiler=-ffp-contract=off $< build/fdtd_case_io.o -Iinclude -o $@
 
 build/cuda_stepper.o: src/cuda/cuda_stepper.cu src/cuda/fdtd_kernels.cuh include/fdtdx_cuda/cuda_stepper.hpp include/fdtdx_cuda/case_io.hpp build/.cuda_arch_$(CUDA_ARCH)
 	@mkdir -p build
@@ -60,6 +60,6 @@ build/bic_material: tests/bic_material.cu src/cuda/bic.cuh src/cuda/pillar.cuh s
 build/bic_detector: tests/bic_detector.cu src/cuda/bic_empty.cuh src/cuda/bic.cuh src/cuda/bic_detector.cuh src/cuda/fdtd_kernels.cuh src/cuda/pillar.cuh include/fdtdx_cuda/pillar_geometry.hpp build/.cuda_arch_$(CUDA_ARCH)
 	$(NVCC) $(NVCCFLAGS) -Isrc/cuda -Iinclude $< -o $@
 
-build/bic_transmission: src/tools/bic_transmission.cpp
+build/bic_transmission: src/tools/bic_transmission.cpp include/fdtdx_cuda/bic_transmission.hpp
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -ffp-contract=off $< -o $@
+	$(CXX) $(CXXFLAGS) -ffp-contract=off -Iinclude $< -o $@
