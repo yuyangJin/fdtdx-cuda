@@ -36,7 +36,7 @@ z 方向需要递推的两个 `psi` 分量，并在每个单元只对 `a,b` 不�
 
 父提交 `fac0715` 作为无稀疏路径 baseline。两版本使用相同的 M case、source、
 16,784 步、`FDTD_BATCH_DEPTH=16`、两张 A100 和相同编译参数，输出写入
-`/dev/null` 以排除状态文件写入差异。每个版本交错重复三次，比较 `loop_ms`，它
+`/dev/null` 以排除状态文件写入差异。每个版本重复三次，比较 `loop_ms`，它
 覆盖时间推进 kernel 和 batch 内的 CUDA stream 工作，不把初始化、source H2D 或
 输出写入混入 kernel 结论。
 
