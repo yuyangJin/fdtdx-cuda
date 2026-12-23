@@ -168,14 +168,25 @@ void launch(Part& p, bool electric, int source_z, int source_step,
             int nx, int ny, int nz, int source_plane) {
   check(cudaSetDevice(p.device), "set launch device");
   const int blocks = (p.plane * p.owned + 127) / 128;
-  if (electric)
-    domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
-        p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-  else
-    domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
-        p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  if (electric) {
+    if (p.src_e != nullptr)
+      domain_decomp::update_global_q_interleaved_z_profile<true, true><<<blocks,128,0,p.stream>>>(
+          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+    else
+      domain_decomp::update_global_q_interleaved_z_profile<true, false><<<blocks,128,0,p.stream>>>(
+          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,nullptr,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  } else {
+    if (p.src_h != nullptr)
+      domain_decomp::update_global_q_interleaved_z_profile<false, true><<<blocks,128,0,p.stream>>>(
+          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+    else
+      domain_decomp::update_global_q_interleaved_z_profile<false, false><<<blocks,128,0,p.stream>>>(
+          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,nullptr,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  }
   check(cudaGetLastError(), "launch field kernel");
   check(cudaEventRecord(p.ready,p.stream), "record field event");
 }

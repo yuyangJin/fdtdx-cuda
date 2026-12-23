@@ -311,7 +311,7 @@ __global__ void update_global_q_sparse_z_profile(
 // [z][x,y][component], so one halo plane is contiguous and can be transferred
 // with one peer copy. The curl expressions intentionally match the component-
 // major global-q kernel above.
-template<bool Electric>
+template<bool Electric, bool HasSource = true>
 __global__ void update_global_q_interleaved_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
     const float* __restrict__ a, const float* __restrict__ b,
@@ -369,10 +369,12 @@ __global__ void update_global_q_interleaved_z_profile(
     field_out[3 * q + 0] = field_in[3 * q + 0] + (c * cx) * ie;
     field_out[3 * q + 1] = field_in[3 * q + 1] + (c * cy) * ie;
     field_out[3 * q + 2] = field_in[3 * q + 2] + (c * cz) * ie;
-    if (source != nullptr && gk == source_z) {
-      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
-      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
-      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    if constexpr (HasSource) {
+      if (source != nullptr && gk == source_z) {
+        field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+        field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+        field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+      }
     }
   } else {
     const float e0 = opposite[3 * q + 0], e1 = opposite[3 * q + 1], e2 = opposite[3 * q + 2];
@@ -403,10 +405,12 @@ __global__ void update_global_q_interleaved_z_profile(
     field_out[3 * q + 0] = field_in[3 * q + 0] - c * cx;
     field_out[3 * q + 1] = field_in[3 * q + 1] - c * cy;
     field_out[3 * q + 2] = field_in[3 * q + 2] - c * cz;
-    if (source != nullptr && gk == source_z) {
-      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
-      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
-      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    if constexpr (HasSource) {
+      if (source != nullptr && gk == source_z) {
+        field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+        field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+        field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+      }
     }
   }
 }
