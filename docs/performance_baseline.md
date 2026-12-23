@@ -1787,6 +1787,37 @@ depth=1 没有 temporal batching，明显增加了每步通信和同步。中、
 某个深度特化到网格尺寸，生产默认值继续使用通用的 16。这个扫描只用于参数
 选择，没有形成新的代码优化或正式 speedup 声明。
 
+## 2026-12-23 domain setup 分项 profiling
+
+`fdtd_multi_gpu` 现在额外输出 `slice_ms`、`device_alloc_ms`、`state_h2d_ms`、
+`coeff_h2d_ms` 和 `source_h2d_ms`。这些字段只拆分已有初始化计时，不改变计算
+路径。双 A100、80×80×600 的代表测量如下。
+
+| 运行 | case_read_ms | source_read_ms | slice_ms | device_alloc_ms | source_h2d_ms | setup_ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 128 步，有 source | 350.5 | 13.1 | 4.3 | 342.3 | 2.8 | 1141.2 |
+| 4096 步，无 source | 346.9 | 0 | 5.3 | 335.7 | 0 | 1090.9 |
+| 16,784 步，有 source | 347.0 | 1774.9 | 7.3 | 337.1 | 298.7 | 3197.1 |
+
+完整 source 运行的主要一次性开销是 source 文件读取和 source H2D，host slicing
+只有几毫秒。source 文件格式没有稀疏或波形元数据时，运行时压缩需要再次扫描
+完整 source，之前的实验已证明会增加总 setup，因此当前不做无依据的压缩优化。
+
+## 已撤回：domain plane-grid 索引映射（分支 `feat#159-domain-plane-grid`）
+
+实验把 domain kernel 的 z 平面映射到 `gridDim.y`，让每个线程直接得到
+`owned_k`，省去原来每线程的 `q / plane`。在 80×80×600、4096 步、双 A100
+上，同一节点三次稳定测量为：
+
+| 路径 | loop_ms 平均 | 精度 |
+|---|---:|---|
+| 原一维 grid | 994.04 ms | 逐位通过 |
+| plane-grid 实验 | 991.25 ms | 逐位通过 |
+
+约 0.28% 的差异低于当前重复测量波动，完整 16,784 步也只有约 0.4% 的单次
+变化。因此没有把它计入正式 speedup。实验由 `2c6f984` 保留并由 `3408ee1`
+撤回，正式 kernel 继续使用原有通用映射。
+
 ## 已撤回：domain temporal batch CUDA Graph（分支 `feat#157-domain-batch-graph`）
 
 ### 实验目的
