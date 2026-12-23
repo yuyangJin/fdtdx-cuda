@@ -221,6 +221,66 @@ bool read_case_file_domain(const std::string& path, CaseData& output,
   return true;
 }
 
+bool map_domain_case_file(const std::string& path, MappedDomainCaseData& output,
+                         std::string* error) {
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) return fail(error, "failed to open input");
+  struct stat file_stat {};
+  if (::fstat(fd, &file_stat) != 0 || file_stat.st_size < 0) {
+    ::close(fd);
+    return fail(error, "failed to stat input");
+  }
+  GridShape shape;
+  const ssize_t header_read = ::pread(fd, &shape, sizeof(shape), 0);
+  if (header_read != static_cast<ssize_t>(sizeof(shape))) {
+    ::close(fd);
+    return fail(error, "short input header");
+  }
+  std::size_t cells = 0;
+  if (!valid_shape(shape, &cells)) {
+    ::close(fd);
+    return fail(error, "invalid grid dimensions");
+  }
+  constexpr std::size_t floats_per_cell = 3 + 3 + 6 + 6 + 6 + 6 + 6 + 3 + 3 + 3 + 3;
+  const std::uint64_t expected = static_cast<std::uint64_t>(sizeof(shape)) +
+      static_cast<std::uint64_t>(cells) * floats_per_cell * kFloatBytes;
+  if (expected > static_cast<std::uint64_t>(file_stat.st_size)) {
+    ::close(fd);
+    return fail(error, "short input");
+  }
+  void* mapping = ::mmap(nullptr, static_cast<std::size_t>(expected), PROT_READ,
+                         MAP_PRIVATE, fd, 0);
+  ::close(fd);
+  if (mapping == MAP_FAILED) return fail(error, "failed to map input");
+  const auto* bytes = static_cast<const unsigned char*>(mapping);
+  MappedDomainCaseData candidate;
+  candidate.shape = shape;
+  candidate.mapping = mapping;
+  candidate.mapping_bytes = static_cast<std::size_t>(expected);
+  std::size_t offset = sizeof(shape);
+  const auto take = [&](std::size_t count) {
+    const float* values = reinterpret_cast<const float*>(bytes + offset);
+    offset += count * kFloatBytes;
+    return values;
+  };
+  candidate.E = take(3 * cells);
+  candidate.H = take(3 * cells);
+  candidate.psi_E = take(6 * cells);
+  candidate.psi_H = take(6 * cells);
+  candidate.a = take(6 * cells);
+  candidate.b = take(6 * cells);
+  (void)take(6 * cells);  // invk
+  candidate.inv_eps = take(3 * cells);
+  output = candidate;
+  return true;
+}
+
+void release_mapped_domain_case(MappedDomainCaseData& state) {
+  if (state.mapping != nullptr && state.mapping_bytes != 0)
+    ::munmap(state.mapping, state.mapping_bytes);
+  state = MappedDomainCaseData{};
+}
+
 bool write_case_file(const std::string& path, const CaseData& state,
                      std::string* error) {
   const std::size_t cells = cell_count(state.shape);

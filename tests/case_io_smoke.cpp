@@ -1,5 +1,6 @@
 #include "fdtdx_cuda/case_io.hpp"
 
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -25,6 +26,23 @@ int main(int argc, char** argv) {
     std::cerr << (error.empty() ? "domain case projection mismatch" : error) << '\n';
     return 1;
   }
+  fdtdx_cuda::MappedDomainCaseData mapped_domain;
+  if (!fdtdx_cuda::map_domain_case_file(argv[1], mapped_domain, &error) ||
+      mapped_domain.shape.nx != state.shape.nx ||
+      mapped_domain.shape.ny != state.shape.ny ||
+      mapped_domain.shape.nz != state.shape.nz ||
+      std::memcmp(mapped_domain.E, state.E.data(), state.E.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.H, state.H.data(), state.H.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.psi_E, state.psi_E.data(), state.psi_E.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.psi_H, state.psi_H.data(), state.psi_H.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.a, state.a.data(), state.a.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.b, state.b.data(), state.b.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped_domain.inv_eps, state.inv_eps.data(), state.inv_eps.size() * sizeof(float)) != 0) {
+    std::cerr << (error.empty() ? "mapped domain case mismatch" : error) << '\n';
+    fdtdx_cuda::release_mapped_domain_case(mapped_domain);
+    return 1;
+  }
+  fdtdx_cuda::release_mapped_domain_case(mapped_domain);
   if (!fdtdx_cuda::write_state_file(argv[2], state.shape, state, &error)) {
     std::cerr << error << '\n';
     return 1;

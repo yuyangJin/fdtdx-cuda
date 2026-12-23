@@ -32,6 +32,21 @@ struct CaseData {
   std::vector<float> sigma_h;
 };
 
+// Read-only view of the arrays consumed by the two-GPU domain runtime. The
+// view follows the fixed case-file layout without allocating host vectors.
+struct MappedDomainCaseData {
+  GridShape shape;
+  const float* E = nullptr;
+  const float* H = nullptr;
+  const float* psi_E = nullptr;
+  const float* psi_H = nullptr;
+  const float* a = nullptr;
+  const float* b = nullptr;
+  const float* inv_eps = nullptr;
+  void* mapping = nullptr;
+  std::size_t mapping_bytes = 0;
+};
+
 struct SourceData {
   GridShape shape;
   std::int32_t steps = 0;
@@ -98,6 +113,9 @@ bool read_case_file(const std::string& path, CaseData& output, std::string* erro
 // skipped instead of being allocated and copied into host memory.
 bool read_case_file_domain(const std::string& path, CaseData& output,
                            std::string* error = nullptr);
+bool map_domain_case_file(const std::string& path, MappedDomainCaseData& output,
+                          std::string* error = nullptr);
+void release_mapped_domain_case(MappedDomainCaseData& state);
 bool write_case_file(const std::string& path, const CaseData& state,
                      std::string* error = nullptr);
 

@@ -36,7 +36,7 @@ struct Part {
   double coeff_h2d_ms = 0.0, source_h2d_ms = 0.0;
 };
 
-std::vector<float> local_field(const std::vector<float>& full, int plane, int nz,
+std::vector<float> local_field(const float* full, int plane, int nz,
                                int offset, int owned) {
   const int local_nz = owned + 2;
   std::vector<float> out(3 * plane * local_nz, 0.0f);
@@ -50,7 +50,7 @@ std::vector<float> local_field(const std::vector<float>& full, int plane, int nz
   return out;
 }
 
-std::vector<float> local_psi(const std::vector<float>& full, int plane, int nz,
+std::vector<float> local_psi(const float* full, int plane, int nz,
                              int offset, int owned) {
   const int local_nz = owned + 2;
   std::vector<float> out(6 * plane * local_nz, 0.0f);
@@ -64,7 +64,7 @@ std::vector<float> local_psi(const std::vector<float>& full, int plane, int nz,
   return out;
 }
 
-std::vector<float> local_profile(const std::vector<float>& full, int plane, int nz,
+std::vector<float> local_profile(const float* full, int plane, int nz,
                                  int offset, int owned) {
   const int local_nz = owned + 2;
   std::vector<float> out(6 * local_nz);
@@ -92,7 +92,7 @@ std::vector<unsigned char> local_material(const std::vector<unsigned char>& full
 
 void allocate_part(Part& part, int device, int offset, int owned,
                    int core_offset, int core_owned, int halo,
-                   const fdtdx_cuda::CaseData& state,
+                   const fdtdx_cuda::MappedDomainCaseData& state,
                    const std::vector<unsigned char>& material,
                    const std::vector<float>& materials,
                    const float* source_e, const float* source_h,
@@ -223,9 +223,9 @@ int main(int argc, char** argv) {
   const int steps=std::atoi(argv[3]);
   if (steps <= 0) return 1;
   const std::string source_path=argc==5?argv[4]:std::string();
-  fdtdx_cuda::CaseData state; std::string error;
+  fdtdx_cuda::MappedDomainCaseData state; std::string error;
   const auto case_read_start = std::chrono::steady_clock::now();
-  if (!fdtdx_cuda::read_case_file_domain(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
+  if (!fdtdx_cuda::map_domain_case_file(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
   const double case_read_ms = std::chrono::duration<double,std::milli>(
       std::chrono::steady_clock::now() - case_read_start).count();
   fdtdx_cuda::MappedSourceData source;
@@ -276,10 +276,10 @@ int main(int argc, char** argv) {
   const auto positive_zero = [](float value) {
     return value == 0.0f && !std::signbit(value);
   };
-  const bool zero_e = std::all_of(state.E.begin(), state.E.end(), positive_zero);
-  const bool zero_h = std::all_of(state.H.begin(), state.H.end(), positive_zero);
-  const bool zero_pe = std::all_of(state.psi_E.begin(), state.psi_E.end(), positive_zero);
-  const bool zero_ph = std::all_of(state.psi_H.begin(), state.psi_H.end(), positive_zero);
+  const bool zero_e = std::all_of(state.E, state.E + 3 * n, positive_zero);
+  const bool zero_h = std::all_of(state.H, state.H + 3 * n, positive_zero);
+  const bool zero_pe = std::all_of(state.psi_E, state.psi_E + 6 * n, positive_zero);
+  const bool zero_ph = std::all_of(state.psi_H, state.psi_H + 6 * n, positive_zero);
   std::fprintf(stderr, "initial_zero_states=E:%s H:%s psi_E:%s psi_H:%s\n",
                zero_e ? "true" : "false", zero_h ? "true" : "false",
                zero_pe ? "true" : "false", zero_ph ? "true" : "false");
@@ -316,6 +316,8 @@ int main(int argc, char** argv) {
   std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   setup_a.join(); setup_b.join();
   if (has_source) fdtdx_cuda::release_mapped_source(source);
+  const fdtdx_cuda::GridShape output_shape = state.shape;
+  fdtdx_cuda::release_mapped_domain_case(state);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
   const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
@@ -373,7 +375,7 @@ int main(int argc, char** argv) {
     }
   }
   const double loop_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - loop_start).count();
-  fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
+  fdtdx_cuda::CaseData output; output.shape=output_shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
   float *full_e=nullptr,*full_h=nullptr,*full_pe=nullptr,*full_ph=nullptr;
   check(cudaSetDevice(0), "set gather GPU");
   check(cudaMalloc(&full_e, static_cast<size_t>(3*n)*sizeof(float)), "alloc gathered E");
