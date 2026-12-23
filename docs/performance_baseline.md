@@ -1864,6 +1864,15 @@ halo。它保持了原有 curl 表达式和浮点顺序。11×9×15 随机非零
 L2/cache 复用部分 x-y 邻居，shared-memory 填充和同步开销超过了减少的重复
 读取，因此该方案由 `7fdc96f` 撤回，不计入正式 speedup。
 
+## 已撤回：E/H source 并行 H2D（分支 `feat#162-parallel-source-h2d`）
+
+一个独立 microbenchmark 中，两个 source 数组使用不同 CUDA stream 做 H2D，单次
+测量从约 367 ms 降到 170 ms。将该方案接入完整 `fdtd_multi_gpu` 后，真实 M
+source 的 `source_h2d_ms` 为 `604/389/388 ms`，与原 mmap 路径的
+`386–496 ms` 重叠，首轮还出现退化。端到端没有稳定改善，说明 microbenchmark
+中的缓存和页错误状态不能代表生产运行。该方案已由 `67def7d` 撤回，正式路径
+继续使用单 stream source copy。
+
 ## 已撤回：domain temporal batch CUDA Graph（分支 `feat#157-domain-batch-graph`）
 
 ### 实验目的
