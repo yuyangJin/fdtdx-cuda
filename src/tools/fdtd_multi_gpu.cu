@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
   const std::string source_path=argc==5?argv[4]:std::string();
   fdtdx_cuda::CaseData state; std::string error;
   const auto case_read_start = std::chrono::steady_clock::now();
-  if (!fdtdx_cuda::read_case_file(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
+  if (!fdtdx_cuda::read_case_file_domain(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
   const double case_read_ms = std::chrono::duration<double,std::milli>(
       std::chrono::steady_clock::now() - case_read_start).count();
   fdtdx_cuda::SourceData source;

@@ -163,6 +163,58 @@ bool read_case_file(const std::string& path, CaseData& output, std::string* erro
   return read_case(input, output, error);
 }
 
+bool read_case_file_domain(const std::string& path, CaseData& output,
+                           std::string* error) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return fail(error, "failed to open input");
+
+  CaseData candidate;
+  input.read(reinterpret_cast<char*>(&candidate.shape), sizeof(candidate.shape));
+  if (!input) return fail(error, "short input header");
+  std::size_t cells = 0;
+  if (!valid_shape(candidate.shape, &cells)) return fail(error, "invalid grid dimensions");
+
+  // Validate the complete fixed-layout file before seeking over arrays that
+  // this runtime does not consume. This preserves the same truncated-file
+  // behavior as read_case while avoiding host allocations for skipped data.
+  constexpr std::size_t floats_per_cell = 3 + 3 + 6 + 6 + 6 + 6 + 6 + 3 + 3 + 3 + 3;
+  const std::uint64_t expected = static_cast<std::uint64_t>(sizeof(candidate.shape)) +
+      static_cast<std::uint64_t>(cells) * floats_per_cell * kFloatBytes;
+  input.seekg(0, std::ios::end);
+  const auto file_size = input.tellg();
+  if (file_size < 0 || static_cast<std::uint64_t>(file_size) < expected) {
+    return fail(error, "short input");
+  }
+  input.seekg(sizeof(candidate.shape), std::ios::beg);
+  if (!input) return fail(error, "invalid input offset");
+
+  const auto skip_floats = [&](std::size_t count) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::streamoff>::max() /
+                                         static_cast<std::streamoff>(kFloatBytes))) {
+      return false;
+    }
+    input.seekg(static_cast<std::streamoff>(count * kFloatBytes), std::ios::cur);
+    return static_cast<bool>(input);
+  };
+  const std::size_t three = 3 * cells;
+  const std::size_t six = 6 * cells;
+  if (!read_exact(input, candidate.E, three) ||
+      !read_exact(input, candidate.H, three) ||
+      !read_exact(input, candidate.psi_E, six) ||
+      !read_exact(input, candidate.psi_H, six) ||
+      !read_exact(input, candidate.a, six) ||
+      !read_exact(input, candidate.b, six) ||
+      !skip_floats(six) ||                         // invk
+      !read_exact(input, candidate.inv_eps, three) ||
+      !skip_floats(three) ||                       // inv_mu
+      !skip_floats(three) ||                       // sigma_e
+      !skip_floats(three)) {                       // sigma_h
+    return fail(error, "short input");
+  }
+  output = std::move(candidate);
+  return true;
+}
+
 bool write_case_file(const std::string& path, const CaseData& state,
                      std::string* error) {
   const std::size_t cells = cell_count(state.shape);
