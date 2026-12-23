@@ -207,13 +207,22 @@ int main(int argc, char** argv) {
   if (steps <= 0) return 1;
   const std::string source_path=argc==5?argv[4]:std::string();
   fdtdx_cuda::CaseData state; std::string error;
+  const auto case_read_start = std::chrono::steady_clock::now();
   if (!fdtdx_cuda::read_case_file(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
+  const double case_read_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - case_read_start).count();
   fdtdx_cuda::SourceData source;
   const bool has_source=!source_path.empty();
-  if (has_source && (!fdtdx_cuda::read_source_file(source_path,source,&error) ||
-      source.shape.nx!=state.shape.nx || source.shape.ny!=state.shape.ny ||
-      source.shape.nz!=state.shape.nz || steps>source.steps)) {
-    std::fprintf(stderr,"read source failed: %s\n",error.c_str()); return 1;
+  double source_read_ms = 0.0;
+  if (has_source) {
+    const auto source_read_start = std::chrono::steady_clock::now();
+    if (!fdtdx_cuda::read_source_file(source_path,source,&error) ||
+        source.shape.nx!=state.shape.nx || source.shape.ny!=state.shape.ny ||
+        source.shape.nz!=state.shape.nz || steps>source.steps) {
+      std::fprintf(stderr,"read source failed: %s\n",error.c_str()); return 1;
+    }
+    source_read_ms = std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now() - source_read_start).count();
   }
   const int nx=state.shape.nx,ny=state.shape.ny,nz=state.shape.nz,plane=nx*ny,n=plane*nz;
   std::unordered_map<unsigned,int> material_map; std::vector<float> materials; std::vector<unsigned char> material(n);
@@ -385,6 +394,6 @@ int main(int argc, char** argv) {
   const double output_start_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
   const double total_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }

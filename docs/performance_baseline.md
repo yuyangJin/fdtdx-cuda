@@ -1699,3 +1699,10 @@ H2D copy，以保留输入位模式。
 的 E/H source 缓冲。精度与旧实现逐位一致，但在同一 80×80×600 source 输入、
 4096 步上，setup 从 18.3 s 增至 31.6 s。扫描成本超过了节省的传输成本，
 方案已撤回，不计入性能收益。
+
+同日为 `fdtd_multi_gpu` 增加了 `case_read_ms` 和 `source_read_ms` 计时字段。
+它们与已有的 `setup_ms`、`loop_ms`、`output_prepare_ms` 和
+`output_write_ms` 分开输出，避免把文件 I/O、GPU 初始化和计算循环混成一个
+setup 数字。一次无 source 的 80×80×600、2 步 A100 运行报告为
+`case_read_ms=510.847 ms`、`setup_ms=1286.573 ms`、`loop_ms=0.986 ms`。
+后续 source 或初始化优化必须使用这些字段分别比较。
