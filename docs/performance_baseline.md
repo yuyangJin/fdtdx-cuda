@@ -1,5 +1,56 @@
 # 当前性能基线
 
+## domain kernel 的运行时稀疏 `psi` 路径（分支 `feat#168-domain-sparse-psi`）
+
+### 背景和适用条件
+
+双 GPU domain kernel 每个网格单元保存六个 CPML auxiliary `psi` 分量。对于
+常见的 z 方向 profile，x/y 方向的四个 profile 分量在运行时满足 `a=0`、`b=1`。
+如果输入的 `psi_E` 和 `psi_H` 也都是正零，这四个 auxiliary 值在每一步都会继续
+保持正零。原 kernel 仍然为它们读取并写回显存，产生不必要的全局内存流量。
+
+本改动在 host 端检查两个条件后，选择编译期 `SparsePsi` kernel。该 kernel 只读写
+z 方向需要递推的两个 `psi` 分量，并把四个已证明为正零的分量按原有表达式作为
+零参与 curl 计算。若 profile 系数不是精确的 `a=0,b=1`，或初始 `psi` 含有非零值
+（包括负零不满足正零检查），运行时自动使用完整 kernel。因此它不依赖固定网格、
+固定 z 坐标或某个输入文件，任意不满足条件的 case 都保留原路径。
+
+### 精度验证
+
+验证环境是 `octave` 分区的两张 NVIDIA A100，编译为
+`nvcc -O3 --fmad=false -arch=sm_80`。M 规模 80×80×600、128 步、有 source 的
+稀疏路径与单 GPU dense-psi reference 逐文件比较，`E/H/psi_E/psi_H` 均为
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。同一分支运行
+11×9×15、随机非零 E/H/psi 的测例时，稀疏条件自动关闭，双 GPU 与 reference
+四个数组同样逐字节一致。
+
+### 同场景性能比较
+
+父提交 `fac0715` 作为无稀疏路径 baseline。两版本使用相同的 M case、source、
+16,784 步、`FDTD_BATCH_DEPTH=16`、两张 A100 和相同编译参数，输出写入
+`/dev/null` 以排除状态文件写入差异。每个版本交错重复四次，比较 `loop_ms`，它
+覆盖时间推进 kernel 和 batch 内的 CUDA stream 工作，不把初始化、source H2D 或
+输出写入混入 kernel 结论。
+
+| 路径 | loop_ms 四次测量 | 平均 | 变化 |
+|---|---:|---:|---:|
+| 父提交完整 `psi` kernel | 4488.406 / 4487.829 / 4487.752 / 4487.163 | 4487.788 ms | baseline |
+| `SparsePsi` runtime path | 4466.311 / 4455.908 / 4455.256 / 4455.936 | 4458.353 ms | **约 -0.66%** |
+
+端到端 wall time 没有形成可确认的收益。四次交错运行中，source H2D、设备分配和
+文件系统状态带来的变化大于约 29 ms 的 kernel 差异。因此本改动的正式收益只记录
+为 domain loop kernel 的约 0.66%，不能写成端到端加速。host 端新增的 profile 检查
+约 17 ms，短步数运行可能看不到收益。
+
+### 限制
+
+- 该改动只作用于双 GPU z-domain 的 interleaved kernel，不改变 native single-GPU
+  time-block kernel。
+- 它减少的是已由运行时条件证明为零的 auxiliary 读写，不能消除 E/H 主字段的
+  curl 访存，因此收益小于数量级加速目标。
+- 当前硬件计数器仍受 `ERR_NVGPUCTRPERM` 限制，性能结论来自 CUDA/host event
+  计时和同场景重复测量。
+
 ## 选择性读取双 GPU case 文件（分支 `feat#156-selective-domain-case-read`）
 
 ### 动机和适用范围
