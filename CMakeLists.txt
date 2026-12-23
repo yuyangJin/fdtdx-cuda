@@ -22,6 +22,16 @@ target_compile_options(fdtd_step_kernel PRIVATE
 set_target_properties(fdtd_step_kernel PROPERTIES
   CUDA_SEPARABLE_COMPILATION ON)
 
+# Standalone two-GPU z-domain CLI.  It uses the same binary case/state format
+# as fdtd_step_kernel and has no Python or JAX runtime dependency.
+add_executable(fdtd_multi_gpu src/tools/fdtd_multi_gpu.cu)
+target_include_directories(fdtd_multi_gpu PRIVATE include src/cuda)
+target_link_libraries(fdtd_multi_gpu PRIVATE fdtd_case_io Threads::Threads)
+target_compile_options(fdtd_multi_gpu PRIVATE
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --fmad=false -Xcompiler=-ffp-contract=off>)
+set_target_properties(fdtd_multi_gpu PROPERTIES
+  CUDA_SEPARABLE_COMPILATION ON)
+
 # Reusable pure C++/CUDA object API.  This target shares the exact kernel
 # definitions with the CLI stepper but exposes them through CudaStepper rather
 # than requiring a subprocess and binary files for every run.
