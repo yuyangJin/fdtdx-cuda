@@ -91,6 +91,11 @@ bool write_state_file(const std::string& path, const GridShape& shape,
 
 bool read_source_file(const std::string& path, SourceData& output,
                       std::string* error = nullptr);
+// Read only the first requested_steps source frames. The file header still
+// determines the valid source length and source plane. This avoids loading
+// unused future frames for short CLI runs while preserving the file format.
+bool read_source_file_prefix(const std::string& path, std::int32_t requested_steps,
+                             SourceData& output, std::string* error = nullptr);
 bool read_detector_file(const std::string& path, DetectorData& output,
                         std::string* error = nullptr);
 bool write_source_file(const std::string& path, const GridShape& shape,

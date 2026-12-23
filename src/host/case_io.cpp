@@ -210,8 +210,8 @@ bool write_state_file(const std::string& path, const GridShape& shape,
   return write_state(output, shape, state, error);
 }
 
-bool read_source_file(const std::string& path, SourceData& output,
-                      std::string* error) {
+bool read_source_file_impl(const std::string& path, std::int32_t requested_steps,
+                           SourceData& output, std::string* error) {
   std::ifstream input(path, std::ios::binary);
   if (!input) return fail(error, "failed to open source");
   SourceData candidate;
@@ -225,16 +225,40 @@ bool read_source_file(const std::string& path, SourceData& output,
       candidate.source_z >= candidate.shape.nz) {
     return fail(error, "invalid source metadata");
   }
+  if (requested_steps > 0 && requested_steps > candidate.steps) {
+    return fail(error, "requested source prefix exceeds source length");
+  }
+  const std::int32_t file_steps = candidate.steps;
+  if (requested_steps > 0) candidate.steps = requested_steps;
   const std::uint64_t plane = static_cast<std::uint64_t>(candidate.shape.nx) *
                               static_cast<std::uint64_t>(candidate.shape.ny);
   const std::uint64_t count = static_cast<std::uint64_t>(candidate.steps) * 3u * plane;
   if (count > std::numeric_limits<std::size_t>::max()) return fail(error, "source is too large");
-  if (!read_exact(input, candidate.source_e, static_cast<std::size_t>(count)) ||
-      !read_exact(input, candidate.source_h, static_cast<std::size_t>(count))) {
+  if (!read_exact(input, candidate.source_e, static_cast<std::size_t>(count))) {
+    return fail(error, "short source");
+  }
+  if (requested_steps > 0) {
+    const std::uint64_t skipped = static_cast<std::uint64_t>(file_steps - candidate.steps) * 3u * plane;
+    if (skipped > std::numeric_limits<std::streamoff>::max()) return fail(error, "source offset is too large");
+    input.seekg(static_cast<std::streamoff>(skipped * kFloatBytes), std::ios::cur);
+    if (!input) return fail(error, "short source");
+  }
+  if (!read_exact(input, candidate.source_h, static_cast<std::size_t>(count))) {
     return fail(error, "short source");
   }
   output = std::move(candidate);
   return true;
+}
+
+bool read_source_file(const std::string& path, SourceData& output,
+                      std::string* error) {
+  return read_source_file_impl(path, 0, output, error);
+}
+
+bool read_source_file_prefix(const std::string& path, std::int32_t requested_steps,
+                             SourceData& output, std::string* error) {
+  if (requested_steps <= 0) return fail(error, "invalid requested source prefix");
+  return read_source_file_impl(path, requested_steps, output, error);
 }
 
 bool read_detector_file(const std::string& path, DetectorData& output,

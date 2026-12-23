@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
   double source_read_ms = 0.0;
   if (has_source) {
     const auto source_read_start = std::chrono::steady_clock::now();
-    if (!fdtdx_cuda::read_source_file(source_path,source,&error) ||
+    if (!fdtdx_cuda::read_source_file_prefix(source_path,steps,source,&error) ||
         source.shape.nx!=state.shape.nx || source.shape.ny!=state.shape.ny ||
         source.shape.nz!=state.shape.nz || steps>source.steps) {
       std::fprintf(stderr,"read source failed: %s\n",error.c_str()); return 1;

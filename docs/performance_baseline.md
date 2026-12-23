@@ -1706,3 +1706,14 @@ H2D copy，以保留输入位模式。
 setup 数字。一次无 source 的 80×80×600、2 步 A100 运行报告为
 `case_read_ms=510.847 ms`、`setup_ms=1286.573 ms`、`loop_ms=0.986 ms`。
 后续 source 或初始化优化必须使用这些字段分别比较。
+
+## 2026-12-23 source prefix 读取优化
+
+`fdtd_multi_gpu` 现在调用 `read_source_file_prefix`，只读取实际请求步数的
+source frame。原始 source 文件格式不变，完整请求仍读取全部数据，短请求不会
+改变任何 E/H/psi 运算。
+
+在完整 M source 文件上请求 2 步时，A100 运行的 source 读取时间从旧路径的
+约 19.6 s 降到 3.7 ms。Makefile 旧 binary 与新 binary 的 E、H、psi_E、psi_H
+输出逐位比较全部通过。这个收益只适用于短于 source 文件总长度的运行，完整
+16,784 步运行仍需读取完整 source 数据，不能把短运行收益外推到完整实验。
