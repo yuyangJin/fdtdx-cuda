@@ -28,6 +28,7 @@ void check(cudaError_t e, const char* what) {
 struct Part {
   int device = -1, offset = 0, owned = 0, local_nz = 0, plane = 0;
   int core_offset = 0, core_owned = 0, halo = 0;
+  int sparse_interior_begin = 0, sparse_interior_end = 0;
   float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
   float *a = nullptr, *b = nullptr, *src_e = nullptr, *src_h = nullptr;
   unsigned char* material = nullptr;
@@ -116,6 +117,36 @@ void allocate_part(Part& part, int device, int offset, int owned,
   const auto ph = zero_ph ? std::vector<float>() : local_psi(state.psi_H, plane, nz, offset, owned);
   const auto a = local_profile(state.a, plane, nz, offset, owned);
   const auto b = local_profile(state.b, plane, nz, offset, owned);
+  // Find the longest local z interval where both active CPML recurrences are
+  // provably inactive. The sparse path already establishes zero initial psi
+  // and exact a=0,b=1 for the x/y components. In this interval the z psi
+  // values remain zero too, so the kernel can omit the profile and psi loads.
+  const size_t full_n = static_cast<size_t>(plane) * nz;
+  int best_begin = 0, best_end = 0, current_begin = -1;
+  for (int local_k = 0; local_k < owned; ++local_k) {
+    const int global_k = offset + local_k;
+    const size_t q = static_cast<size_t>(global_k);
+    std::uint32_t a_e_bits = 0, b_e_bits = 0, a_h_bits = 0, b_h_bits = 0;
+    std::memcpy(&a_e_bits, &state.a[2 * full_n + q], sizeof(a_e_bits));
+    std::memcpy(&b_e_bits, &state.b[2 * full_n + q], sizeof(b_e_bits));
+    std::memcpy(&a_h_bits, &state.a[5 * full_n + q], sizeof(a_h_bits));
+    std::memcpy(&b_h_bits, &state.b[5 * full_n + q], sizeof(b_h_bits));
+    const bool inactive = a_e_bits == 0u && b_e_bits == 0x3f800000u &&
+                          a_h_bits == 0u && b_h_bits == 0x3f800000u;
+    if (inactive) {
+      if (current_begin < 0) current_begin = local_k;
+    } else if (current_begin >= 0) {
+      if (local_k - current_begin > best_end - best_begin) {
+        best_begin = current_begin; best_end = local_k;
+      }
+      current_begin = -1;
+    }
+  }
+  if (current_begin >= 0 && owned - current_begin > best_end - best_begin) {
+    best_begin = current_begin; best_end = owned;
+  }
+  part.sparse_interior_begin = best_begin;
+  part.sparse_interior_end = best_end;
   const auto ids = local_material(material, plane, nz, offset, owned);
   part.slice_ms = std::chrono::duration<double,std::milli>(
       std::chrono::steady_clock::now() - slice_start).count();
@@ -171,18 +202,20 @@ void launch(Part& p, bool electric, bool sparse_psi, int source_z, int source_st
   const int blocks = (p.plane * p.owned + 127) / 128;
   if (electric) {
     if (sparse_psi)
-      domain_decomp::update_global_q_interleaved_z_profile<true, true><<<blocks,128,0,p.stream>>>(
+      domain_decomp::update_global_q_interleaved_z_profile<true, true, true><<<blocks,128,0,p.stream>>>(
           p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,
+          p.sparse_interior_begin,p.sparse_interior_end);
     else
       domain_decomp::update_global_q_interleaved_z_profile<true, false><<<blocks,128,0,p.stream>>>(
           p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
           source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
   } else {
     if (sparse_psi)
-      domain_decomp::update_global_q_interleaved_z_profile<false, true><<<blocks,128,0,p.stream>>>(
+      domain_decomp::update_global_q_interleaved_z_profile<false, true, true><<<blocks,128,0,p.stream>>>(
           p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC,
+          p.sparse_interior_begin,p.sparse_interior_end);
     else
       domain_decomp::update_global_q_interleaved_z_profile<false, false><<<blocks,128,0,p.stream>>>(
           p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
@@ -418,6 +451,9 @@ int main(int argc, char** argv) {
   std::thread setup_a([&] { allocate_part(parts[0],0,offset_a,owned_a,0,split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   setup_a.join(); setup_b.join();
+  std::fprintf(stderr, "sparse_interior_range=gpu0:%d-%d gpu1:%d-%d\n",
+               parts[0].sparse_interior_begin, parts[0].sparse_interior_end,
+               parts[1].sparse_interior_begin, parts[1].sparse_interior_end);
   if (has_source) fdtdx_cuda::release_mapped_source(source);
   const fdtdx_cuda::GridShape output_shape = state.shape;
   fdtdx_cuda::release_mapped_domain_case(state);

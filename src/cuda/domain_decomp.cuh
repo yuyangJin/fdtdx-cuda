@@ -311,7 +311,7 @@ __global__ void update_global_q_sparse_z_profile(
 // [z][x,y][component], so one halo plane is contiguous and can be transferred
 // with one peer copy. The curl expressions intentionally match the component-
 // major global-q kernel above.
-template<bool Electric, bool SparsePsi = false>
+template<bool Electric, bool SparsePsi = false, bool InteriorSparse = false>
 __global__ void update_global_q_interleaved_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
     const float* __restrict__ a, const float* __restrict__ b,
@@ -319,7 +319,8 @@ __global__ void update_global_q_interleaved_z_profile(
     float* __restrict__ field_out, float* __restrict__ psi_out,
     const float* __restrict__ source, int source_z, int source_step,
     int source_plane, int nx, int ny, int nz_global, int domain_offset,
-    int owned, int nz_local, float c) {
+    int owned, int nz_local, float c,
+    int sparse_interior_begin = 0, int sparse_interior_end = 0) {
   const int plane = nx * ny;
   const int local_cell = blockIdx.x * blockDim.x + threadIdx.x;
   const int owned_cells = plane * owned;
@@ -328,6 +329,8 @@ __global__ void update_global_q_interleaved_z_profile(
   const int p = local_cell - owned_k * plane;
   const int lk = owned_k + 1;
   const int gk = domain_offset + owned_k;
+  const bool interior_sparse = InteriorSparse &&
+      owned_k >= sparse_interior_begin && owned_k < sparse_interior_end;
   const int q = lk * plane + p;
   const int im = prev_periodic(p / ny, nx), jm = prev_periodic(p % ny, ny);
   const int ip = next_periodic(p / ny, nx), jp = next_periodic(p % ny, ny);
@@ -355,13 +358,26 @@ __global__ void update_global_q_interleaved_z_profile(
     const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
     float p1 = 0.0f, p2 = 0.0f;
     if constexpr (SparsePsi) {
-      const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
-                                    __float_as_uint(b[profile]) != 0x3f800000u;
-      if (active_z_profile) {
-        p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
-        p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
-        psi_out[6 * q + 1] = p1;
-        psi_out[6 * q + 2] = p2;
+      if constexpr (InteriorSparse) {
+        if (!interior_sparse) {
+          const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                        __float_as_uint(b[profile]) != 0x3f800000u;
+          if (active_z_profile) {
+            p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+            p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+            psi_out[6 * q + 1] = p1;
+            psi_out[6 * q + 2] = p2;
+          }
+        }
+      } else {
+        const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                      __float_as_uint(b[profile]) != 0x3f800000u;
+        if (active_z_profile) {
+          p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+          p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+          psi_out[6 * q + 1] = p1;
+          psi_out[6 * q + 2] = p2;
+        }
       }
     } else {
       p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
@@ -404,13 +420,26 @@ __global__ void update_global_q_interleaved_z_profile(
     const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
     float p1 = 0.0f, p2 = 0.0f;
     if constexpr (SparsePsi) {
-      const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
-                                    __float_as_uint(b[profile]) != 0x3f800000u;
-      if (active_z_profile) {
-        p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
-        p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
-        psi_out[6 * q + 1] = p1;
-        psi_out[6 * q + 2] = p2;
+      if constexpr (InteriorSparse) {
+        if (!interior_sparse) {
+          const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                        __float_as_uint(b[profile]) != 0x3f800000u;
+          if (active_z_profile) {
+            p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+            p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+            psi_out[6 * q + 1] = p1;
+            psi_out[6 * q + 2] = p2;
+          }
+        }
+      } else {
+        const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                      __float_as_uint(b[profile]) != 0x3f800000u;
+        if (active_z_profile) {
+          p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+          p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+          psi_out[6 * q + 1] = p1;
+          psi_out[6 * q + 2] = p2;
+        }
       }
     } else {
       p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
