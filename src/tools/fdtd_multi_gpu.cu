@@ -165,40 +165,28 @@ void allocate_part(Part& part, int device, int offset, int owned,
 }
 
 void launch(Part& p, bool electric, int source_z, int source_step,
-            int nx, int ny, int nz, int source_plane, bool xy_tile) {
+            int nx, int ny, int nz, int source_plane) {
   check(cudaSetDevice(p.device), "set launch device");
-  if (xy_tile) {
-    const dim3 blocks((ny + 15) / 16, (nx + 7) / 8, p.owned);
-    if (electric)
-      domain_decomp::update_global_q_interleaved_xy_tile<true><<<blocks,dim3(16,8),0,p.stream>>>(
-          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-    else
-      domain_decomp::update_global_q_interleaved_xy_tile<false><<<blocks,dim3(16,8),0,p.stream>>>(
-          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-  } else {
-    const int blocks = (p.plane * p.owned + 127) / 128;
-    if (electric)
-      domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
-          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-    else
-      domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
-          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-  }
+  const int blocks = (p.plane * p.owned + 127) / 128;
+  if (electric)
+    domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
+        p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
+        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  else
+    domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
+        p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
+        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
   check(cudaGetLastError(), "launch field kernel");
   check(cudaEventRecord(p.ready,p.stream), "record field event");
 }
 
 void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
-                 int nx, int ny, int nz, int source_plane, bool xy_tile) {
+                 int nx, int ny, int nz, int source_plane) {
   // Kernel launches are asynchronous on each device stream. Enqueueing the
   // two devices sequentially avoids creating two host threads for every half
   // step while both GPUs still execute concurrently.
-  launch(a,electric,source_z,source_step,nx,ny,nz,source_plane,xy_tile);
-  launch(b,electric,source_z,source_step,nx,ny,nz,source_plane,xy_tile);
+  launch(a,electric,source_z,source_step,nx,ny,nz,source_plane);
+  launch(b,electric,source_z,source_step,nx,ny,nz,source_plane);
 }
 
 void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
@@ -278,10 +266,6 @@ int main(int argc, char** argv) {
     batch_depth = std::atoi(value);
     if (batch_depth < 1 || batch_depth > 128) batch_depth = 16;
   }
-  const bool xy_tile = [] {
-    const char* value = std::getenv("FDTD_DOMAIN_XY_TILE");
-    return value != nullptr && std::strcmp(value, "1") == 0;
-  }();
   const int split=nz/2;
   const int halo = batch_depth > 1 ? batch_depth + 1 : 0;
   if (halo > 0 && (split <= halo || nz - split <= halo)) {
@@ -340,13 +324,13 @@ int main(int argc, char** argv) {
   if (batch_depth == 1) {
     for(int step=0;step<steps;++step){
       const auto e_start = std::chrono::steady_clock::now();
-      launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane,xy_tile);
+      launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
       exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
       exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
       synchronize(parts[0],parts[1]);
       e_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - e_start).count();
       const auto h_start = std::chrono::steady_clock::now();
-      launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane,xy_tile);
+      launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
       exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
       exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
       synchronize(parts[0],parts[1]);
@@ -383,8 +367,8 @@ int main(int argc, char** argv) {
       const int local_steps = std::min(batch_depth, steps-base);
       for (int t = 0; t < local_steps; ++t) {
         const int step = base + t;
-          launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane,xy_tile);
-          launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane,xy_tile);
+        launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+        launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
       }
     }
   }
@@ -430,6 +414,6 @@ int main(int argc, char** argv) {
   const auto max_part_metric = [&](auto selector) {
     return std::max(selector(parts[0]), selector(parts[1]));
   };
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d xy_tile=%s case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,xy_tile?"true":"false",case_read_ms,source_read_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
