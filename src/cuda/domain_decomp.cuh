@@ -411,4 +411,125 @@ __global__ void update_global_q_interleaved_z_profile(
   }
 }
 
+// x-y tiled variant of the plane-major domain kernel. A block covers an
+// 8-by-16 tile in one z plane and stages the one-cell x/y halo in shared
+// memory. The arithmetic below intentionally follows the global-q kernel in
+// the same expression order. Only the location of the horizontal reads
+// changes.
+template<bool Electric>
+__global__ void update_global_q_interleaved_xy_tile(
+    const float* __restrict__ opposite, const float* __restrict__ psi_in,
+    const float* __restrict__ a, const float* __restrict__ b,
+    const float* __restrict__ field_in, const unsigned char* __restrict__ material_id,
+    float* __restrict__ field_out, float* __restrict__ psi_out,
+    const float* __restrict__ source, int source_z, int source_step,
+    int source_plane, int nx, int ny, int nz_global, int domain_offset,
+    int owned, int nz_local, float c) {
+  constexpr int tile_x = 8;
+  constexpr int tile_y = 16;
+  constexpr int shared_y = tile_y + 2;
+  constexpr int shared_cells = (tile_x + 2) * (tile_y + 2);
+  __shared__ float tile[shared_cells * 3];
+
+  const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+  const int threads = blockDim.x * blockDim.y;
+  const int plane = nx * ny;
+  for (int s = tid; s < shared_cells; s += threads) {
+    const int si = s / shared_y;
+    const int sj = s - si * shared_y;
+    int gi = static_cast<int>(blockIdx.y) * tile_x + si - 1;
+    int gj = static_cast<int>(blockIdx.x) * tile_y + sj - 1;
+    gi %= nx;
+    gj %= ny;
+    if (gi < 0) gi += nx;
+    if (gj < 0) gj += ny;
+    const int q = (static_cast<int>(blockIdx.z) + 1) * plane + gi * ny + gj;
+    const int shared_q = (si * shared_y + sj) * 3;
+    tile[shared_q + 0] = opposite[3 * q + 0];
+    tile[shared_q + 1] = opposite[3 * q + 1];
+    tile[shared_q + 2] = opposite[3 * q + 2];
+  }
+  __syncthreads();
+
+  const int i = static_cast<int>(blockIdx.y) * tile_x + threadIdx.y;
+  const int j = static_cast<int>(blockIdx.x) * tile_y + threadIdx.x;
+  if (i >= nx || j >= ny || blockIdx.z >= static_cast<unsigned int>(owned)) return;
+  const int lk = static_cast<int>(blockIdx.z) + 1;
+  const int p = i * ny + j;
+  const int q = lk * plane + p;
+  const int center = ((threadIdx.y + 1) * shared_y + threadIdx.x + 1) * 3;
+  const int xm = (threadIdx.y * shared_y + threadIdx.x + 1) * 3;
+  const int xp = ((threadIdx.y + 2) * shared_y + threadIdx.x + 1) * 3;
+  const int ym = ((threadIdx.y + 1) * shared_y + threadIdx.x) * 3;
+  const int yp = ((threadIdx.y + 1) * shared_y + threadIdx.x + 2) * 3;
+  const int qm_k = q - plane;
+  const int qp_k = q + plane;
+  if constexpr (Electric) {
+    const float h0 = tile[center + 0], h1 = tile[center + 1], h2 = tile[center + 2];
+    const float dyHz = h2 - tile[ym + 2];
+    const float dzHy = h1 - opposite[3 * qm_k + 1];
+    const float dzHx = h0 - opposite[3 * qm_k + 0];
+    const float dxHz = h2 - tile[xm + 2];
+    const float dxHy = h1 - tile[xm + 1];
+    const float dyHx = h0 - tile[ym + 0];
+    const int profile = 2 * nz_local + lk;
+    const float p0 = psi_in[6 * q + 0];
+    const float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+    const float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+    const float p3 = psi_in[6 * q + 3];
+    const float p4 = psi_in[6 * q + 4];
+    const float p5 = psi_in[6 * q + 5];
+    psi_out[6 * q + 0] = p0;
+    psi_out[6 * q + 1] = p1;
+    psi_out[6 * q + 2] = p2;
+    psi_out[6 * q + 3] = p3;
+    psi_out[6 * q + 4] = p4;
+    psi_out[6 * q + 5] = p5;
+    const float cx = (dyHz + p0) - (dzHy + p1);
+    const float cy = (dzHx + p2) - (dxHz + p3);
+    const float cz = (dxHy + p4) - (dyHx + p5);
+    const float ie = c_inv_eps_values[material_id[q]];
+    field_out[3 * q + 0] = field_in[3 * q + 0] + (c * cx) * ie;
+    field_out[3 * q + 1] = field_in[3 * q + 1] + (c * cy) * ie;
+    field_out[3 * q + 2] = field_in[3 * q + 2] + (c * cz) * ie;
+    if (source != nullptr && domain_offset + static_cast<int>(blockIdx.z) == source_z) {
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    }
+  } else {
+    const float e0 = tile[center + 0], e1 = tile[center + 1], e2 = tile[center + 2];
+    const float dyEz = tile[yp + 2] - e2;
+    const float dzEy = opposite[3 * qp_k + 1] - e1;
+    const float dzEx = opposite[3 * qp_k + 0] - e0;
+    const float dxEz = tile[xp + 2] - e2;
+    const float dxEy = tile[xp + 1] - e1;
+    const float dyEx = tile[yp + 0] - e0;
+    const int profile = 5 * nz_local + lk;
+    const float p0 = psi_in[6 * q + 0];
+    const float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+    const float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+    const float p3 = psi_in[6 * q + 3];
+    const float p4 = psi_in[6 * q + 4];
+    const float p5 = psi_in[6 * q + 5];
+    psi_out[6 * q + 0] = p0;
+    psi_out[6 * q + 1] = p1;
+    psi_out[6 * q + 2] = p2;
+    psi_out[6 * q + 3] = p3;
+    psi_out[6 * q + 4] = p4;
+    psi_out[6 * q + 5] = p5;
+    const float cx = (dyEz + p0) - (dzEy + p1);
+    const float cy = (dzEx + p2) - (dxEz + p3);
+    const float cz = (dxEy + p4) - (dyEx + p5);
+    field_out[3 * q + 0] = field_in[3 * q + 0] - c * cx;
+    field_out[3 * q + 1] = field_in[3 * q + 1] - c * cy;
+    field_out[3 * q + 2] = field_in[3 * q + 2] - c * cz;
+    if (source != nullptr && domain_offset + static_cast<int>(blockIdx.z) == source_z) {
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
+    }
+  }
+}
+
 }  // namespace domain_decomp
