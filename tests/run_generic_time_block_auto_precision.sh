@@ -45,8 +45,8 @@ run_case() {
 run_case medium "${MEDIUM_CASE}" "fallback reason=runtime_conditions"
 
 # The M case satisfies the runtime-verified large-grid conditions and must use
-# width=64/depth=32 while retaining bitwise state equality with the baseline.
-run_case large "${LARGE_CASE}" "selected width=64 depth=32"
+# width=64/depth=40 while retaining bitwise state equality with the baseline.
+run_case large "${LARGE_CASE}" "selected width=64 depth=40"
 
 # A dense initial psi state must keep the dense reference kernel.
 run_case large_dense "${LARGE_CASE}" "fallback reason=runtime_conditions" --dense-psi

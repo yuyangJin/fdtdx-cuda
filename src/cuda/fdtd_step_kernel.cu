@@ -564,8 +564,8 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
                                 static_cast<long long>(nx) * ny >= 4096;
     if (auto_supported) {
       generic_time_block_width = 64;
-      generic_time_block_depth = 32;
-      std::fprintf(stderr, "generic_time_block=auto selected width=64 depth=32\n");
+      generic_time_block_depth = 40;
+      std::fprintf(stderr, "generic_time_block=auto selected width=64 depth=40\n");
     } else {
       generic_time_block_auto = false;
       std::fprintf(stderr, "generic_time_block=auto fallback reason=runtime_conditions\n");
