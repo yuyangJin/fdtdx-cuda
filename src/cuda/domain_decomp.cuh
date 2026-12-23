@@ -311,7 +311,7 @@ __global__ void update_global_q_sparse_z_profile(
 // [z][x,y][component], so one halo plane is contiguous and can be transferred
 // with one peer copy. The curl expressions intentionally match the component-
 // major global-q kernel above.
-template<bool Electric, bool PlaneGrid = false>
+template<bool Electric>
 __global__ void update_global_q_interleaved_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
     const float* __restrict__ a, const float* __restrict__ b,
@@ -321,18 +321,11 @@ __global__ void update_global_q_interleaved_z_profile(
     int source_plane, int nx, int ny, int nz_global, int domain_offset,
     int owned, int nz_local, float c) {
   const int plane = nx * ny;
+  const int local_cell = blockIdx.x * blockDim.x + threadIdx.x;
   const int owned_cells = plane * owned;
-  int owned_k = 0, p = 0;
-  if constexpr (PlaneGrid) {
-    p = blockIdx.x * blockDim.x + threadIdx.x;
-    owned_k = blockIdx.y;
-    if (p >= plane || owned_k >= owned) return;
-  } else {
-    const int local_cell = blockIdx.x * blockDim.x + threadIdx.x;
-    if (local_cell >= owned_cells) return;
-    owned_k = local_cell / plane;
-    p = local_cell - owned_k * plane;
-  }
+  if (local_cell >= owned_cells) return;
+  const int owned_k = local_cell / plane;
+  const int p = local_cell - owned_k * plane;
   const int lk = owned_k + 1;
   const int gk = domain_offset + owned_k;
   const int q = lk * plane + p;
