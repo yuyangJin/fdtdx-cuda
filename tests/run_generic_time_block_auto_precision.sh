@@ -28,10 +28,12 @@ trap 'rm -rf "${WORK}"' EXIT
 
 run_case() {
   local name="$1" case_file="$2" expected="$3"
+  shift 3
+  local extra=("$@")
   [[ -f "${case_file}" ]] || { echo "missing case ${case_file}" >&2; exit 2; }
-  "${BIN}" "${case_file}" "${WORK}/${name}-default.bin" "${STEPS}" \
+  "${BIN}" "${case_file}" "${WORK}/${name}-default.bin" "${STEPS}" "${extra[@]}" \
     2>"${WORK}/${name}-default.log"
-  "${BIN}" "${case_file}" "${WORK}/${name}-auto.bin" "${STEPS}" \
+  "${BIN}" "${case_file}" "${WORK}/${name}-auto.bin" "${STEPS}" "${extra[@]}" \
     --generic-time-block auto 2>"${WORK}/${name}-auto.log"
   cmp "${WORK}/${name}-default.bin" "${WORK}/${name}-auto.bin"
   grep -q "generic_time_block=auto ${expected}" "${WORK}/${name}-auto.log"
@@ -45,3 +47,6 @@ run_case medium "${MEDIUM_CASE}" "fallback reason=runtime_conditions"
 # The M case satisfies the runtime-verified large-grid conditions and must use
 # width=64/depth=32 while retaining bitwise state equality with the baseline.
 run_case large "${LARGE_CASE}" "selected width=64 depth=32"
+
+# A dense initial psi state must keep the dense reference kernel.
+run_case large_dense "${LARGE_CASE}" "fallback reason=runtime_conditions" --dense-psi
