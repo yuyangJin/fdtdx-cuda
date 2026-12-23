@@ -1786,3 +1786,31 @@ depth=1 没有 temporal batching，明显增加了每步通信和同步。中、
 深度不完全相同，且中规模的端到端差异已经接近固定初始化噪声。因此没有把
 某个深度特化到网格尺寸，生产默认值继续使用通用的 16。这个扫描只用于参数
 选择，没有形成新的代码优化或正式 speedup 声明。
+
+## 已撤回：domain temporal batch CUDA Graph（分支 `feat#157-domain-batch-graph`）
+
+### 实验目的
+
+temporal batching 的每一批包含多个 E/H kernel launch。尝试使用 CUDA Graph
+捕获批内 kernel，并用 device-resident source batch base 保持 source 时间索引
+动态。halo peer copy 仍在每批边界执行，Graph 只覆盖批内计算，避免改变通信
+顺序和状态布局。
+
+### 结果和撤回原因
+
+实验版本在随机非零 CPML、M 规模 128 步和完整 16,784 步 source 上均与旧路径
+逐位一致。完整 source 对比中四个状态数组都是 `array_equal=True`、最大绝对
+误差为 0。
+
+但实际同步后的循环计时没有收益。同步是必要的，否则 Graph 的异步执行会被
+错误地计入 `output_prepare_ms`。
+
+| 场景 | 旧路径 loop_ms | Graph loop_ms | 结果 |
+|---|---:|---:|---|
+| 80×80×600，4096 步，无 source | 993.9–994.1 | 1112.0 | 约慢 11.9% |
+| 80×80×600，16,784 步，有 source | 4515.7 | 4588.9 | 约慢 1.6% |
+
+Graph 版本的 `ptxas` E/H kernel 仍为 32 registers、0 spill，说明退化不是寄存器
+溢出导致。当前推断是 domain 的跨 GPU 批边界和 Graph replay 调度没有减少实际
+内存/同步成本，且在无 source 情况下增加了 replay 管理开销。代码已通过独立
+提交 `f7560c5` 保留实验记录，并由 `b54e4fb` 完整撤回，正式路径不启用该方案。

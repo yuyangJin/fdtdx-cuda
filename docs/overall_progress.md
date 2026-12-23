@@ -37,6 +37,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | multi-GPU CLI 构建入口 | 已提交 `8cfc488` | Makefile 与 CMake 均可构建 `fdtd_multi_gpu`，纯 CUDA runtime 检查通过 | 补齐独立多 GPU 入口的可复现构建链路 |
 | source prefix 读取 | 当前提交 | 短运行只读取请求的 source 时间片，2 步 M source 与旧路径逐位一致 | 2 步 source 读取约 19.6 s 降至 3.7 ms，完整长序列无收益声明 |
 | domain case 选择性读取 | 已提交 `8f1ce03` | 双 GPU domain CLI 只读取实际使用的场、CPML、profile 和 `inv_eps`，小/中/大规模输出与旧路径逐字节一致，并与单 GPU reference 逐元素一致 | case 读取约降低 31--95%，128 步 M 端到端约降低 9%，16,784 步 M 端到端约降低 2.6% |
+| domain temporal batch CUDA Graph | 已撤回 `b54e4fb` | 随机非零、短 source 和完整 M source 均逐位一致 | 同步后循环时间无收益，4096 步约慢 11.9%，不计入正式加速 |
 | CUDA E/H/CPML kernel | 已完成 | 随机、零场、lossy/lossless、周期边界、source、detector 测例通过 | 建立纯 CUDA 主路径 |
 | C++ source 和 detector API | 已完成 | short sequence 和 API/CLI 输出逐文件一致 | source、detector 可由 C++ 生成和消费 |
 | 多测例精度回归 | 已完成 | 逐元素 `array_equal`，通过测例的 max abs/max rel/nonzero 均为 0 | 覆盖 30 余组小中型输入和 kernel/区域级测试 |
