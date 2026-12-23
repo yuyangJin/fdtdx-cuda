@@ -55,6 +55,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | generic time-block auto selection | 当前分支 `feat#176-auto-generic-time-block` | 原始 fdtdx 16 步显式 generic reference 通过，auto 在小/大规模与默认 CUDA 逐字节一致 | 运行时仅对满足条件的大网格选择 64/32，80×80×600、4096 步 kernel 平均约 1.30 倍；一次端到端 wall time 5.31→5.63 s，因此不计端到端 speedup |
 | generic auto depth40 调整 | 当前分支 `feat#182-auto-time-depth40` | 中规模回退、大规模选择和 dense-psi 回退均逐字节通过 | 80×80×600、4096 步 auto kernel 平均约 0.847 s，相比本轮默认约 1.111 s，约 1.31 倍；仍只计 kernel 层 |
 | 均匀 source auto generic | 当前分支 `feat#183-auto-generic-source` | 128 步 source 与未修改原始 fdtdx reference 逐字节一致，非均匀 source 自动回退 | 80×80×600、4096 步 source kernel 约 1.116→0.870 s，约 1.28 倍；一次端到端 7.71→8.37 s，不计端到端 speedup |
+| source threshold profiling script | 已提交 `6efcb8d` | 脚本逐步比较默认/auto 并用 `cmp` 验证状态一致 | 可在 octave A100 上扫描 128/512/4096 步，短 source 的阈值仍待资源可用后重复测量 |
 | z-profile 初始化裁剪 | 当前分支 `feat#178-skip-zprofile-coefficients` | z-profile 与非 z-profile 回退路径均逐字节一致，generic/reference 回归通过 | 80×80×600、128 步 `device_setup_s` 约 0.1093→0.0710 s，约 35.1% 初始化加速；kernel 和端到端收益未宣称 |
 | case 文件读取 profiling | 当前分支 `feat#179-profile-case-read` | 只增加计时字段，不改变状态路径 | 80×80×600、128 步 `case_read_s` 约 0.494–0.505 s，确认读取/解析是短序列端到端的重要一次性开销 |
 | uniform source CUDA Graph | 已验证 | bitwise 回归通过 | 约 1.28--1.29 倍，主要减少 launch 开销 |
