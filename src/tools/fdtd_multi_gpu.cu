@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -367,7 +368,10 @@ int main(int argc, char** argv) {
     for (int comp : inactive_components) {
       const size_t base = static_cast<size_t>(comp) * n;
       for (int q = 0; q < n; ++q) {
-        if (a_values[base + q] != 0.0f || b_values[base + q] != 1.0f)
+        std::uint32_t a_bits = 0, b_bits = 0;
+        std::memcpy(&a_bits, &a_values[base + q], sizeof(a_bits));
+        std::memcpy(&b_bits, &b_values[base + q], sizeof(b_bits));
+        if (a_bits != 0u || b_bits != 0x3f800000u)
           return false;
       }
     }

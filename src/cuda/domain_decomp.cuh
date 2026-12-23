@@ -353,13 +353,25 @@ __global__ void update_global_q_interleaved_z_profile(
     // remains zero and can be omitted from global-memory traffic. The full
     // path below preserves arbitrary nonzero auxiliary input.
     const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
-    float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
-    float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+    float p1 = 0.0f, p2 = 0.0f;
+    if constexpr (SparsePsi) {
+      const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                    __float_as_uint(b[profile]) != 0x3f800000u;
+      if (active_z_profile) {
+        p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+        p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+        psi_out[6 * q + 1] = p1;
+        psi_out[6 * q + 2] = p2;
+      }
+    } else {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
     const float p3 = SparsePsi ? 0.0f : psi_in[6 * q + 3];
     const float p4 = SparsePsi ? 0.0f : psi_in[6 * q + 4];
     const float p5 = SparsePsi ? 0.0f : psi_in[6 * q + 5];
-    psi_out[6 * q + 1] = p1;
-    psi_out[6 * q + 2] = p2;
     if constexpr (!SparsePsi) {
       psi_out[6 * q + 0] = p0;
       psi_out[6 * q + 3] = p3;
@@ -390,13 +402,25 @@ __global__ void update_global_q_interleaved_z_profile(
     // See the electric update above. SparsePsi is valid only after the host
     // has proved that omitted x/y auxiliary values are positive zero.
     const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
-    float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
-    float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+    float p1 = 0.0f, p2 = 0.0f;
+    if constexpr (SparsePsi) {
+      const bool active_z_profile = __float_as_uint(a[profile]) != 0u ||
+                                    __float_as_uint(b[profile]) != 0x3f800000u;
+      if (active_z_profile) {
+        p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+        p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+        psi_out[6 * q + 1] = p1;
+        psi_out[6 * q + 2] = p2;
+      }
+    } else {
+      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+      psi_out[6 * q + 1] = p1;
+      psi_out[6 * q + 2] = p2;
+    }
     const float p3 = SparsePsi ? 0.0f : psi_in[6 * q + 3];
     const float p4 = SparsePsi ? 0.0f : psi_in[6 * q + 4];
     const float p5 = SparsePsi ? 0.0f : psi_in[6 * q + 5];
-    psi_out[6 * q + 1] = p1;
-    psi_out[6 * q + 2] = p2;
     if constexpr (!SparsePsi) {
       psi_out[6 * q + 0] = p0;
       psi_out[6 * q + 3] = p3;
