@@ -1246,3 +1246,6 @@ CUDA 输出逐元素一致。E、H、psi_E、psi_H 均为 `array_equal=True`，
 另外构造了 source plane 位于 z 分区边界的输入，并将批量路径和逐步路径直接比较。
 1024 步的 E、H、psi_E、psi_H 仍全部逐元素一致，说明重叠区域中的 source 注入
 没有重复或遗漏。
+进一步使用 source plane 位于分区边界的非均匀 point source，将深度 16 与旧逐步
+路径直接比较。1024 步的四类状态仍为 `array_equal=True`，`max_abs=0`、
+`max_rel=0`、`nonzero=0`。
