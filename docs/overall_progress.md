@@ -23,10 +23,11 @@ fdtdx 使用 Yee 网格表示电磁场。每个时间步先用旧的磁场 `H` �
 kernel 负责场更新，host 负责输入输出和 detector 汇总。z 方向相邻值在 block
 内使用 shared memory 或 warp shuffle 复用，x/y 邻居按周期边界读取。
 
-本分支最新的 z 域原型把 z 方向切成多个局部域。每个局部域保留上下各一层
+本分支最新的 z 域 CLI 把 z 方向切成多个局部域。每个局部域保留上下各一层
 ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo。局部计算
 仍然是一格一个 thread，跨域通信只发生在相邻域的边界平面。这一原型已经通过
-双 A100 的 kernel 级逐位比较，但尚未接入生产 CLI，因此不能计入端到端加速。
+双 A100 的 kernel 级逐位比较。当前 feature branch 的 `fdtd_multi_gpu` 已使用
+该路径，正式收益仍按 domain loop、初始化、通信和输出分开统计。
 
 ## 工作清单和效果
 
@@ -258,8 +259,9 @@ Nsight Compute 硬件计数器在当前集群作业权限下返回 `ERR_NVGPUCTR
 数字使用 CUDA event 和 `ptxas -v` 资源报告，不能提供受限的 cache hit 或 SM
 throughput 计数器。
 
-下一步是扩大 z 域原型的测例和通信测量，再决定是否集成到生产 CLI。只有在
-通信开销、长序列精度和端到端时间都完成验证后，才会给出多 GPU speedup。
+后续仍需扩大 z 域测例并测量真实文件输出场景。当前报告只把同一计时口径下已经
+复现的 domain loop 收益计入 speedup，不能把输出写入 `/dev/null` 的 wall time
+直接当成完整端到端结果。
 
 ### 全零初始状态的 GPU 初始化优化
 
@@ -274,3 +276,4 @@ GPU 上使用 `cudaMemset`。含非零值或负零的输入仍使用原来的逐
 逐元素比较通过。新增回归还用非零初始 E 测试了旧的 H2D 路径。
 
 | 任意非零 CPML 初始状态修复 | 已提交 `9e0f71f` | 六组 E/H `psi` 均递推，A100 小/中规模和 batch depth 16 全部 bitwise 一致 | 修复通用性缺陷，无性能收益声明 |
+| domain runtime sparse `psi` kernel | 已提交 `22279a5`、`597f749` | M 规模 128/4096 步与 dense-psi CUDA reference 逐字节一致；随机非零 `psi` 自动回退且逐字节一致 | 运行时确认 `psi=+0` 和 profile 零/一条件后跳过内部 CPML auxiliary 读写。16,784 步 domain loop 4.488→2.892 s，约 **35.5%**。包含初始化和 source H2D、输出写入 `/dev/null` 的 wall time 约 5.71→4.16 s，真实文件输出仍需单独测量 |
