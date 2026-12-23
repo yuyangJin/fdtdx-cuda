@@ -26,6 +26,12 @@ z 方向需要递推的两个 `psi` 分量，并在每个单元只对 `a,b` 不�
 11×9×15、随机非零 E/H/psi 的测例时，稀疏条件自动关闭，双 GPU 与 reference
 四个数组同样逐字节一致。
 
+随后在 `octave` 双 A100 上运行 `tests/run_multi_gpu_original_precision.sh`，直接
+用未修改的原始 fdtdx reference 生成 80×80×600、128 步 source 结果。当前稀疏路径
+的 E/H/psi_E/psi_H 均为 `array_equal=True`、`max_abs=0`、`max_rel=0`、
+`nonzero=0`。这条测试使用原始 fdtdx 作为精度基准，而不是把旧 CUDA binary
+当成唯一 reference。
+
 ### 同场景性能比较
 
 父提交 `fac0715` 作为无稀疏路径 baseline。两版本使用相同的 M case、source、

@@ -276,4 +276,4 @@ GPU 上使用 `cudaMemset`。含非零值或负零的输入仍使用原来的逐
 逐元素比较通过。新增回归还用非零初始 E 测试了旧的 H2D 路径。
 
 | 任意非零 CPML 初始状态修复 | 已提交 `9e0f71f` | 六组 E/H `psi` 均递推，A100 小/中规模和 batch depth 16 全部 bitwise 一致 | 修复通用性缺陷，无性能收益声明 |
-| domain runtime sparse `psi` kernel | 已提交 `22279a5`、`597f749` | M 规模 128/4096 步与 dense-psi CUDA reference 逐字节一致；随机非零 `psi` 自动回退且逐字节一致 | 运行时确认 `psi=+0` 和 profile 零/一条件后跳过内部 CPML auxiliary 读写。16,784 步 domain loop 4.488→2.892 s，约 **35.5%**。包含初始化和 source H2D、输出写入 `/dev/null` 的 wall time 约 5.71→4.16 s，真实文件输出仍需单独测量 |
+| domain runtime sparse `psi` kernel | 已提交 `22279a5`、`597f749` | M 规模 128/4096 步与 dense-psi CUDA reference 逐字节一致；128 步 source 还直接与未修改 fdtdx reference 比较通过；随机非零 `psi` 自动回退且逐字节一致 | 运行时确认 `psi=+0` 和 profile 零/一条件后跳过内部 CPML auxiliary 读写。16,784 步 domain loop 4.488→2.892 s，约 **35.5%**。包含初始化和 source H2D、输出写入 `/dev/null` 的 wall time 约 5.71→4.16 s，真实文件输出仍需单独测量 |
