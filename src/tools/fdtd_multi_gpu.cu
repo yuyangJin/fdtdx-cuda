@@ -29,9 +29,11 @@ struct Part {
   int core_offset = 0, core_owned = 0, halo = 0;
   float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
   float *a = nullptr, *b = nullptr, *src_e = nullptr, *src_h = nullptr;
+  int* source_step_base = nullptr;
   unsigned char* material = nullptr;
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
+  cudaGraphExec_t batch_graph = nullptr;
 };
 
 std::vector<float> local_field(const std::vector<float>& full, int plane, int nz,
@@ -145,6 +147,10 @@ void allocate_part(Part& part, int device, int offset, int owned,
     check(cudaMemcpy(part.src_e,source_e.data(),source_bytes,cudaMemcpyHostToDevice), "copy source E");
     check(cudaMemcpy(part.src_h,source_h.data(),source_bytes,cudaMemcpyHostToDevice), "copy source H");
   }
+  if (source_bytes > 0) {
+    check(cudaMalloc(&part.source_step_base, sizeof(int)), "alloc source step base");
+    check(cudaMemset(part.source_step_base, 0, sizeof(int)), "zero source step base");
+  }
 }
 
 void launch(Part& p, bool electric, int source_z, int source_step,
@@ -154,13 +160,28 @@ void launch(Part& p, bool electric, int source_z, int source_step,
   if (electric)
     domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
         p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+        nullptr,source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
   else
     domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
         p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+        nullptr,source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
   check(cudaGetLastError(), "launch field kernel");
   check(cudaEventRecord(p.ready,p.stream), "record field event");
+}
+
+void launch_graph_step(Part& p, bool electric, int local_step, int source_z,
+                       int nx, int ny, int nz, int source_plane) {
+  check(cudaSetDevice(p.device), "set graph launch device");
+  const int blocks = (p.plane * p.owned + 127) / 128;
+  if (electric)
+    domain_decomp::update_global_q_interleaved_z_profile<true, true><<<blocks,128,0,p.stream>>>(
+        p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,local_step,
+        p.source_step_base,source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  else
+    domain_decomp::update_global_q_interleaved_z_profile<false, true><<<blocks,128,0,p.stream>>>(
+        p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,local_step,
+        p.source_step_base,source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  check(cudaGetLastError(), "launch graph field kernel");
 }
 
 void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
@@ -192,6 +213,8 @@ void destroy(Part& p) {
   check(cudaSetDevice(p.device), "set destroy device");
   cudaFree(p.e); cudaFree(p.h); cudaFree(p.pe); cudaFree(p.ph);
   cudaFree(p.a); cudaFree(p.b); cudaFree(p.material); cudaFree(p.src_e); cudaFree(p.src_h);
+  cudaFree(p.source_step_base);
+  if (p.batch_graph != nullptr) cudaGraphExecDestroy(p.batch_graph);
   cudaEventDestroy(p.ready); cudaStreamDestroy(p.stream);
 }
 }  // namespace
@@ -304,6 +327,7 @@ int main(int argc, char** argv) {
   const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   double e_stage_ms = 0.0, h_stage_ms = 0.0;
   const auto loop_start = std::chrono::steady_clock::now();
+  int* graph_source_bases = nullptr;
   if (batch_depth == 1) {
     for(int step=0;step<steps;++step){
       const auto e_start = std::chrono::steady_clock::now();
@@ -324,6 +348,37 @@ int main(int argc, char** argv) {
     // overlap planes. The owner exchanges those planes once per batch, then
     // advances the owned region and overlap locally for batch_depth steps.
     const int count = effective_halo;
+    const bool use_batch_graph = batch_depth > 1 && steps >= 2 * batch_depth;
+    if (use_batch_graph && has_source) {
+      const int batch_count = (steps + batch_depth - 1) / batch_depth;
+      check(cudaHostAlloc(reinterpret_cast<void**>(&graph_source_bases),
+                          static_cast<size_t>(batch_count) * sizeof(int),
+                          cudaHostAllocPortable),
+            "allocate graph source bases");
+      for (int batch = 0; batch < batch_count; ++batch)
+        graph_source_bases[batch] = batch * batch_depth;
+    }
+    if (use_batch_graph) {
+      auto capture_batch_graph = [&](Part& p) {
+        check(cudaSetDevice(p.device), "set graph capture device");
+        cudaGraph_t graph = nullptr;
+        check(cudaStreamBeginCapture(p.stream, cudaStreamCaptureModeThreadLocal),
+              "begin domain batch graph capture");
+        for (int t = 0; t < batch_depth; ++t) {
+          launch_graph_step(p, true, t, source_z, nx, ny, nz, plane);
+          launch_graph_step(p, false, t, source_z, nx, ny, nz, plane);
+        }
+        check(cudaStreamEndCapture(p.stream, &graph), "end domain batch graph capture");
+        check(cudaGraphInstantiate(&p.batch_graph, graph, nullptr, nullptr, 0),
+              "instantiate domain batch graph");
+        check(cudaGraphDestroy(graph), "destroy domain batch graph");
+      };
+      // Capture is independent for each device because each partition owns a
+      // different allocation and stream. No kernels execute during capture.
+      capture_batch_graph(parts[0]);
+      capture_batch_graph(parts[1]);
+      std::fprintf(stderr, "domain_batch_graph=enabled depth=%d\n", batch_depth);
+    }
     for (int base = 0; base < steps; base += batch_depth) {
       if (base > 0) {
         const int a_upper = 1 + parts[0].core_owned;
@@ -348,13 +403,35 @@ int main(int argc, char** argv) {
         }
       }
       const int local_steps = std::min(batch_depth, steps-base);
-      for (int t = 0; t < local_steps; ++t) {
-        const int step = base + t;
-        launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
-        launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+      if (use_batch_graph && local_steps == batch_depth) {
+        if (has_source) {
+          for (Part& p : parts) {
+            check(cudaSetDevice(p.device), "set graph source base device");
+            check(cudaMemcpyAsync(p.source_step_base,
+                                  &graph_source_bases[base / batch_depth], sizeof(base),
+                                  cudaMemcpyHostToDevice, p.stream),
+                  "copy graph source base");
+          }
+        }
+        for (Part& p : parts) {
+          check(cudaSetDevice(p.device), "set graph replay device");
+          check(cudaGraphLaunch(p.batch_graph, p.stream), "launch domain batch graph");
+          check(cudaEventRecord(p.ready, p.stream), "record domain graph event");
+        }
+      } else {
+        for (int t = 0; t < local_steps; ++t) {
+          const int step = base + t;
+          launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+          launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+        }
       }
     }
   }
+  // Graph launches are asynchronous host enqueue operations. Synchronize here
+  // so loop_ms measures the actual propagation and halo work instead of moving
+  // part of the graph execution into output preparation.
+  synchronize(parts[0], parts[1]);
+  if (graph_source_bases != nullptr) cudaFreeHost(graph_source_bases);
   const double loop_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - loop_start).count();
   fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
   float *full_e=nullptr,*full_h=nullptr,*full_pe=nullptr,*full_ph=nullptr;
