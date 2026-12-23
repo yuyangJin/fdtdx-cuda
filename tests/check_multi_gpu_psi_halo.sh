@@ -27,8 +27,10 @@ with open(source, "rb") as stream:
     arrays = [np.fromfile(stream, dtype=np.float32, count=count * n)
               for count in (3, 3, 6, 6, 6, 6, 6, 3, 3, 3, 3)]
 
-split = nz // 2
 a, b = arrays[4], arrays[5]
+# Exercise the nonzero initialization path as well as the CPML exchange path.
+arrays[0][0] = np.float32(1.0)
+split = nz // 2
 for component in range(6):
     base = component * n
     for plane_index in range(nx * ny):
@@ -54,6 +56,13 @@ run_and_compare() {
     "${TMP}/${tag}.single.bin" "${TMP}/${tag}.multi.bin"
 }
 
-run_and_compare "${CASE}" ordinary skipped
+"${ROOT}/build/fdtd_multi_gpu" "${CASE}" "${TMP}/ordinary.multi.bin" 64 2>&1 |
+  tee "${TMP}/ordinary.log"
+grep -q "initial_zero_states=E:true H:true psi_E:true psi_H:true" "${TMP}/ordinary.log"
+grep -q "psi_halo_exchange=skipped" "${TMP}/ordinary.log"
+"${ROOT}/build/fdtd_step_kernel" "${CASE}" "${TMP}/ordinary.single.bin" 64 >/dev/null
+"${CONDA_PREFIX}/bin/python" "${ROOT}/tests/compare_state.py" \
+  "${TMP}/ordinary.single.bin" "${TMP}/ordinary.multi.bin"
 run_and_compare "${TMP}/boundary_cpml.bin" boundary enabled
+grep -q "initial_zero_states=E:false" "${TMP}/boundary.log"
 echo "multi_gpu_psi_halo_precision_passed=true"

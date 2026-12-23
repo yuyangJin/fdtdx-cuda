@@ -4,6 +4,8 @@
 #include <cuda_runtime.h>
 
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -92,16 +94,22 @@ void allocate_part(Part& part, int device, int offset, int owned,
                    const std::vector<unsigned char>& material,
                    const std::vector<float>& materials,
                    const std::vector<float>& source_e,
-                   const std::vector<float>& source_h, int source_bytes, int source_z) {
+                   const std::vector<float>& source_h, int source_bytes, int source_z,
+                   bool zero_e, bool zero_h, bool zero_pe, bool zero_ph) {
   const int nx = state.shape.nx, ny = state.shape.ny, nz = state.shape.nz;
   const int plane = nx * ny;
   part.device = device; part.offset = offset; part.owned = owned;
   part.core_offset = core_offset; part.core_owned = core_owned; part.halo = halo;
-  part.local_nz = owned + 2; part.plane = plane;
-  const auto e = local_field(state.E, plane, nz, offset, owned);
-  const auto h = local_field(state.H, plane, nz, offset, owned);
-  const auto pe = local_psi(state.psi_E, plane, nz, offset, owned);
-  const auto ph = local_psi(state.psi_H, plane, nz, offset, owned);
+  const int local_nz = owned + 2;
+  part.local_nz = local_nz; part.plane = plane;
+  const size_t field_count = static_cast<size_t>(3) * plane * local_nz;
+  const size_t psi_count = static_cast<size_t>(6) * plane * local_nz;
+  // Only positive-zero input arrays use memset. Any nonzero or negative-zero
+  // input keeps the original host slicing and H2D copy path.
+  const auto e = zero_e ? std::vector<float>() : local_field(state.E, plane, nz, offset, owned);
+  const auto h = zero_h ? std::vector<float>() : local_field(state.H, plane, nz, offset, owned);
+  const auto pe = zero_pe ? std::vector<float>() : local_psi(state.psi_E, plane, nz, offset, owned);
+  const auto ph = zero_ph ? std::vector<float>() : local_psi(state.psi_H, plane, nz, offset, owned);
   const auto a = local_profile(state.a, plane, nz, offset, owned);
   const auto b = local_profile(state.b, plane, nz, offset, owned);
   const auto ids = local_material(material, plane, nz, offset, owned);
@@ -111,17 +119,21 @@ void allocate_part(Part& part, int device, int offset, int owned,
   float table[256] = {};
   for (size_t i = 0; i < materials.size(); ++i) table[i] = materials[i];
   check(cudaMemcpyToSymbol(c_inv_eps_values, table, sizeof(table)), "copy material table");
-  check(cudaMalloc(&part.e, e.size()*sizeof(float)), "alloc E");
-  check(cudaMalloc(&part.h, h.size()*sizeof(float)), "alloc H");
-  check(cudaMalloc(&part.pe, pe.size()*sizeof(float)), "alloc psi E");
-  check(cudaMalloc(&part.ph, ph.size()*sizeof(float)), "alloc psi H");
+  check(cudaMalloc(&part.e, field_count*sizeof(float)), "alloc E");
+  check(cudaMalloc(&part.h, field_count*sizeof(float)), "alloc H");
+  check(cudaMalloc(&part.pe, psi_count*sizeof(float)), "alloc psi E");
+  check(cudaMalloc(&part.ph, psi_count*sizeof(float)), "alloc psi H");
   check(cudaMalloc(&part.a, a.size()*sizeof(float)), "alloc a");
   check(cudaMalloc(&part.b, b.size()*sizeof(float)), "alloc b");
   check(cudaMalloc(&part.material, ids.size()), "alloc material");
-  check(cudaMemcpy(part.e,e.data(),e.size()*sizeof(float),cudaMemcpyHostToDevice), "copy E");
-  check(cudaMemcpy(part.h,h.data(),h.size()*sizeof(float),cudaMemcpyHostToDevice), "copy H");
-  check(cudaMemcpy(part.pe,pe.data(),pe.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi E");
-  check(cudaMemcpy(part.ph,ph.data(),ph.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi H");
+  if (zero_e) check(cudaMemset(part.e, 0, field_count*sizeof(float)), "zero E");
+  else check(cudaMemcpy(part.e,e.data(),e.size()*sizeof(float),cudaMemcpyHostToDevice), "copy E");
+  if (zero_h) check(cudaMemset(part.h, 0, field_count*sizeof(float)), "zero H");
+  else check(cudaMemcpy(part.h,h.data(),h.size()*sizeof(float),cudaMemcpyHostToDevice), "copy H");
+  if (zero_pe) check(cudaMemset(part.pe, 0, psi_count*sizeof(float)), "zero psi E");
+  else check(cudaMemcpy(part.pe,pe.data(),pe.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi E");
+  if (zero_ph) check(cudaMemset(part.ph, 0, psi_count*sizeof(float)), "zero psi H");
+  else check(cudaMemcpy(part.ph,ph.data(),ph.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi H");
   check(cudaMemcpy(part.a,a.data(),a.size()*sizeof(float),cudaMemcpyHostToDevice), "copy a");
   check(cudaMemcpy(part.b,b.data(),b.size()*sizeof(float),cudaMemcpyHostToDevice), "copy b");
   check(cudaMemcpy(part.material,ids.data(),ids.size(),cudaMemcpyHostToDevice), "copy material");
@@ -236,6 +248,16 @@ int main(int argc, char** argv) {
     batch_depth = 1;
   }
   const int effective_halo = batch_depth > 1 ? batch_depth + 1 : 0;
+  const auto positive_zero = [](float value) {
+    return value == 0.0f && !std::signbit(value);
+  };
+  const bool zero_e = std::all_of(state.E.begin(), state.E.end(), positive_zero);
+  const bool zero_h = std::all_of(state.H.begin(), state.H.end(), positive_zero);
+  const bool zero_pe = std::all_of(state.psi_E.begin(), state.psi_E.end(), positive_zero);
+  const bool zero_ph = std::all_of(state.psi_H.begin(), state.psi_H.end(), positive_zero);
+  std::fprintf(stderr, "initial_zero_states=E:%s H:%s psi_E:%s psi_H:%s\n",
+               zero_e ? "true" : "false", zero_h ? "true" : "false",
+               zero_pe ? "true" : "false", zero_ph ? "true" : "false");
   // CPML memory only needs a halo exchange when it can be nonzero at the
   // partition boundary. If all exchanged planes have zero CPML ``a``
   // coefficients and zero initial psi state, the update keeps psi exactly
@@ -265,8 +287,8 @@ int main(int argc, char** argv) {
   Part parts[2];
   const int offset_a = 0, owned_a = split + effective_halo;
   const int offset_b = split - effective_halo, owned_b = nz - offset_b;
-  std::thread setup_a([&] { allocate_part(parts[0],0,offset_a,owned_a,0,split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z); });
-  std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z); });
+  std::thread setup_a([&] { allocate_part(parts[0],0,offset_a,owned_a,0,split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
+  std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   setup_a.join(); setup_b.join();
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
