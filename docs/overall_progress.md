@@ -198,6 +198,13 @@ psi_H 均与单 GPU CUDA 输出逐元素一致，最大绝对误差和非零差�
 
 这些实验都已撤回，避免把无稳定收益的代码留在正式路径。
 
+## 已回退的批次内 Graph 实验
+
+在 temporal halo batching 之上尝试了批次内 CUDA Graph。1024 步结果保持 bitwise
+精度，但 loop 从约 130 ms 增加到约 221 ms。跨 GPU event 和动态 source base 的
+调度成本超过了 kernel 提交收益，因此该实验已回退，当前正式路径只保留 temporal
+halo batching。
+
 ## 精度边界和未完成事项
 
 精度比较对象始终是未修改的原始 fdtdx，而不是另一个 CUDA 版本。当前大量
