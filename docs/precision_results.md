@@ -1243,3 +1243,6 @@ CUDA 输出逐元素一致。E、H、psi_E、psi_H 均为 `array_equal=True`，
 此外，`FDTD_BATCH_DEPTH=16 MULTI_GPU_STEPS="1024"`
 直接调用未修改 fdtdx 0.6.2 生成 reference，再比较双 GPU 输出，四类状态同样
 全部通过。`FDTD_BATCH_DEPTH=1` 的旧逐步 halo 路径也重新通过 1024 步回归。
+另外构造了 source plane 位于 z 分区边界的输入，并将批量路径和逐步路径直接比较。
+1024 步的 E、H、psi_E、psi_H 仍全部逐元素一致，说明重叠区域中的 source 注入
+没有重复或遗漏。
