@@ -2337,3 +2337,8 @@ Gaussian source 和非均匀 source 仍回退普通 kernel。
 auto generic 约 0.870 s，约 **1.28 倍 kernel 加速**。一次端到端 wall time
 分别约 7.71 s 和 8.37 s，source 文件读取和初始化波动抵消了 kernel 收益，因此
 不宣称端到端加速。
+
+128 步短 source 测量中，auto kernel 约 48.1 ms，普通路径约 45.7 ms。该结果
+说明 source 的动态 batch-base 更新在短序列上可能抵消时间复用收益。当前代码仍
+沿用与 propagation-only 相同的 128 步自动门槛，短 source 的阈值调整需要在
+`octave` 资源可用时用重复 A100 测量确认，不能仅凭这一次测量改写默认策略。
