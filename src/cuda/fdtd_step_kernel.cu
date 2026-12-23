@@ -31,6 +31,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   // measurements and rollback.
   bool warp_z_neighbors = true;
   int generic_time_block_width = 0, generic_time_block_depth = 0;
+  bool generic_time_block_auto = false;
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -195,11 +196,18 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     else if (std::strcmp(argv[ai], "--material-first") == 0) material_first = true;
     else if (std::strcmp(argv[ai], "--warp-z-neighbors") == 0) warp_z_neighbors = true;
     else if (std::strcmp(argv[ai], "--no-warp-z-neighbors") == 0) warp_z_neighbors = false;
-    else if (std::strcmp(argv[ai], "--generic-time-block") == 0 && ai + 2 < argc && !generic_time_block_width) {
-      generic_time_block_width = std::atoi(argv[++ai]);
-      generic_time_block_depth = std::atoi(argv[++ai]);
-      if (generic_time_block_width != 32 && generic_time_block_width != 64 && generic_time_block_width != 128 ||
-          generic_time_block_depth < 1 || generic_time_block_depth > 128) return 1;
+    else if (std::strcmp(argv[ai], "--generic-time-block") == 0 && ai + 1 < argc &&
+             !generic_time_block_width && !generic_time_block_auto) {
+      const char* mode = argv[++ai];
+      if (std::strcmp(mode, "auto") == 0) {
+        generic_time_block_auto = true;
+      } else {
+        if (ai + 1 >= argc) return 1;
+        generic_time_block_width = std::atoi(mode);
+        generic_time_block_depth = std::atoi(argv[++ai]);
+        if ((generic_time_block_width != 32 && generic_time_block_width != 64 && generic_time_block_width != 128) ||
+            generic_time_block_depth < 1 || generic_time_block_depth > 128) return 1;
+      }
     }
     else if (std::strcmp(argv[ai], "--dense-psi") == 0) sparse_psi = false;
     else if (std::strcmp(argv[ai], "--z-profile") == 0) { z_profile = true; z_profile_explicit = true; }
@@ -233,7 +241,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   }
   if (positional.size() < 2 || positional.size() > 5 || (fast_detector + record_detector + plane_detector > 1) ||
       (!native && (plane_detector || dt > 0) && positional.size() != 5) || (dt > 0 && record_detector)) {
-    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--warp-z-neighbors|--no-warp-z-neighbors] [--generic-time-block width depth] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s input.bin output.bin [steps] [source.bin|x|y] [--gaussian-plane z dx_m wavelength_m relative_bandwidth h_offset] [detector.bin] [--lossless] [--fast-detector|--record-detector|--plane-detector] [--detector-clock dt omega] [--cuda-graph] [--z-profile|--no-z-profile] [--dense-psi] [--material-first] [--warp-z-neighbors|--no-warp-z-neighbors] [--generic-time-block auto|width depth] [--checkpoint-prefix prefix] [--trace-cell i j k --trace-output path]\n", argv[0]);
     return 1;
   }
   int steps = native ? native_steps : positional.size() >= 3 ? std::atoi(positional[2]) : 1;
@@ -531,6 +539,37 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (generic_time_block_width && !sparse_psi) {
     std::fprintf(stderr, "--generic-time-block requires zero initial CPML history\n");
     return 1;
+  }
+  if (generic_time_block_auto) {
+    // The generic time-block kernel trades extra slab launches for temporal
+    // reuse.  Profiling shows that it wins only when a slab spans enough z
+    // planes and the transverse launch shape is compatible.  These are
+    // runtime-verifiable properties, so small grids, non-separable profiles,
+    // nonzero CPML history, and observable side effects keep the reference
+    // kernel without requiring an input-specific special case.
+    const bool auto_supported = !native && z_profile && sparse_psi &&
+                                !gaussian && src_e.empty() && !have_detector &&
+                                checkpoint_prefix.empty() && !trace_enabled &&
+                                // Four temporal batches amortize graph setup and
+                                // the serial slab traversal on short runs.
+                                steps >= 128 && nz >= 256 && ny % 2 == 0 &&
+                                static_cast<long long>(nx) * ny >= 4096;
+    if (auto_supported) {
+      generic_time_block_width = 64;
+      generic_time_block_depth = 32;
+      std::fprintf(stderr, "generic_time_block=auto selected width=64 depth=32\n");
+    } else {
+      generic_time_block_auto = false;
+      std::fprintf(stderr, "generic_time_block=auto fallback reason=runtime_conditions\n");
+    }
+  }
+  // Explicit mode allocates the compact profile together with the other
+  // device inputs above.  Auto mode is decided after the initial-state checks,
+  // so allocate it here when the runtime selects the path.
+  if (generic_time_block_width && !generic_profiles) {
+    CUDA_OK(cudaMalloc(&generic_profiles, 12ull*nz*nf));
+    CUDA_OK(cudaMemcpy(generic_profiles, a_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemcpy(generic_profiles + 6ull*nz, b_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
   }
   auto copy = [&](float* d, const std::vector<float>& x){ return cudaMemcpy(d,x.data(),x.size()*nf,cudaMemcpyHostToDevice); };
   if (native) {

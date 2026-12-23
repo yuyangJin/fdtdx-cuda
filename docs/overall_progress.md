@@ -52,6 +52,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | 多测例精度回归 | 已完成 | 逐元素 `array_equal`，通过测例的 max abs/max rel/nonzero 均为 0 | 覆盖 30 余组小中型输入和 kernel/区域级测试 |
 | z 邻居 warp shuffle | 已验证 | bitwise 回归通过 | 约 0.7% kernel 改善，收益较小 |
 | generic z-slab time blocking | 已验证 | bitwise 回归通过 | 约 1.35 倍，相比普通 CUDA kernel |
+| generic time-block auto selection | 当前分支 `feat#176-auto-generic-time-block` | 原始 fdtdx 16 步显式 generic reference 通过，auto 在小/大规模与默认 CUDA 逐字节一致 | 运行时仅对满足条件的大网格选择 64/32，80×80×600、4096 步 kernel 平均约 1.30 倍；一次端到端 wall time 5.31→5.63 s，因此不计端到端 speedup |
 | uniform source CUDA Graph | 已验证 | bitwise 回归通过 | 约 1.28--1.29 倍，主要减少 launch 开销 |
 | generic detector 并行路径 | 已验证 | detector 回归通过 | 当前约 0.91 倍，未计为加速 |
 | native M plane-layout | 已完成 | 已通过对应短序列和状态回归 | 80×80×600、16,784 步稳定 kernel 约 2.49 s |

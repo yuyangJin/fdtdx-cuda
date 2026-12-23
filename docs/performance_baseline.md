@@ -2186,3 +2186,50 @@ Graph 版本的 `ptxas` E/H kernel 仍为 32 registers、0 spill，说明退化�
 溢出导致。当前推断是 domain 的跨 GPU 批边界和 Graph replay 调度没有减少实际
 内存/同步成本，且在无 source 情况下增加了 replay 管理开销。代码已通过独立
 提交 `f7560c5` 保留实验记录，并由 `b54e4fb` 完整撤回，正式路径不启用该方案。
+
+## #176 · generic time-block 运行时自动选择
+
+此前 `--generic-time-block width depth` 只能由命令行显式开启。为了避免把大网格
+上的一次调优误用于所有输入，#176 增加了 `--generic-time-block auto`。程序在
+读取 case 并完成 profile、CPML history 和输出选项检查后，根据运行时状态决定
+是否启用 `width=64, depth=32`。当前自动路径要求满足以下通用条件：
+
+- 非 native case，且已经验证为 z-only profile；
+- 初始 CPML history 为正零，使用 sparse-psi 路径；
+- 没有 source、detector、checkpoint 或 trace 等额外副作用；
+- `nz >= 256`、`ny` 为偶数、`nx × ny >= 4096`；
+- 时间步数至少为 128，用四个时间批次摊平 Graph 和 slab 调度开销。
+
+任一条件不满足时，程序打印 `generic_time_block=auto fallback` 并继续使用普通
+E/H kernel。自动选择只依赖网格尺寸和实际状态属性，没有写入固定输入文件的
+坐标、材料或 source 常量。
+
+### A100 跨规模验证
+
+测量使用同一 `octave` A100 PCIe 40 GB、`sm_80`、`nvcc -O3 --fmad=false` 和
+相同 case。CUDA event 的 `kernel_s` 单独统计传播 kernel，文件读取、显存初始化、
+状态回传和状态写入不计入该列。
+
+| case | 步数 | 默认 kernel | `auto` kernel | 自动决策 | 状态比较 |
+|---|---:|---:|---:|---|---|
+| 40×40×100 zero case | 128 | 约 3.19 ms | 约 3.19 ms | fallback | 输出逐字节一致 |
+| 80×80×600 M case | 128 | 45.84 ms | 40.76 ms | selected 64/32 | 输出逐字节一致 |
+| 80×80×600 M case | 4096，三次 | 1.0853/1.0931/1.0891 s | 0.8425/0.8392/0.8339 s | selected 64/32 | 输出路径通过 |
+
+4096 步三次平均 kernel 时间约从 1.0891 s 降到 0.8385 s，约 **1.30 倍
+kernel 加速**。一次端到端 wall-time 对照为默认 5.31 s、auto 5.63 s。输入
+读取、设备初始化和状态输出的波动掩盖了 kernel 收益，因此当前不宣称端到端
+加速，也不把 1.30 倍外推到带 source、detector 或短序列的工作负载。
+
+### 精度验证
+
+- 自动选择和自动回退均与同一输入的默认 CUDA 路径 `cmp` 逐字节一致。
+- A100 运行时覆盖 40×40×100 回退、80×80×600 选择、65 步奇数尾部、dense-psi
+  回退和原始输出写回。
+- 显式 generic 路径在 80×80×600、16 步上与**未修改原始 fdtdx CUDA reference**
+  比较，E、H、psi_E、psi_H 均 `array_equal=True`，最大绝对误差、最大相对误差
+  和非零差异数均为 0。自动选择复用同一已验证 kernel，并额外与默认 CUDA 路径
+  做了 128 步逐字节比较。
+
+该改动改善的是使用方式和跨规模保护，主要收益仍停留在 propagation kernel 层。
+50–100 倍总体目标没有因这项改动而改变。

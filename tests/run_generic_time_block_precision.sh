@@ -13,10 +13,19 @@ if ! nvidia-smi --query-gpu=name --format=csv,noheader | head -n1 | grep -q A100
 fi
 
 BASE="/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling"
-BIN="${ROOT}/build/fdtd_step_kernel"
+if [[ -n "${FDTD_CUDA_BIN:-}" ]]; then
+  BIN="${FDTD_CUDA_BIN}"
+elif [[ -x "${ROOT}/build-a100/fdtd_step_kernel" ]]; then
+  BIN="${ROOT}/build-a100/fdtd_step_kernel"
+else
+  BIN="${ROOT}/build/fdtd_step_kernel"
+fi
 PY="${CONDA_PREFIX}/bin/python"
 STEPS="${GENERIC_TIME_BLOCK_STEPS:-16}"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/fdtdx-generic-time-block.XXXXXX")"
+TMP_ROOT="${FDTD_TMPDIR:-${ROOT}/build/tmp}"
+mkdir -p "${TMP_ROOT}"
+export TMPDIR="${TMP_ROOT}"
+tmp="$(mktemp -d "${TMP_ROOT}/fdtdx-generic-time-block.XXXXXX")"
 trap 'rm -rf "${tmp}"' EXIT
 
 FDTD_REFERENCE_PLATFORM=cuda "${PY}" "${ROOT}/tests/generate_original_fdtdx_case.py" \
