@@ -1,5 +1,6 @@
 #include "fdtdx_cuda/case_io.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
@@ -50,6 +51,8 @@ int main(int argc, char** argv) {
       source.steps != 4 || source.source_z != 1 || source.source_e.size() != 144 ||
       source.source_h.size() != 144 || prefix.steps != 2 ||
       prefix.source_e.size() != 72 || prefix.source_h.size() != 72 ||
+      !std::equal(prefix.source_e.begin(), prefix.source_e.end(), source.source_e.begin()) ||
+      !std::equal(prefix.source_h.begin(), prefix.source_h.end(), source.source_h.begin()) ||
       detector.steps != 2 || detector.monitor_z != 2 ||
       detector.phase.size() != 4) {
     return 6;
