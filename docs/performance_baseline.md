@@ -1717,3 +1717,7 @@ source frame。原始 source 文件格式不变，完整请求仍读取全部数
 约 19.6 s 降到 3.7 ms。Makefile 旧 binary 与新 binary 的 E、H、psi_E、psi_H
 输出逐位比较全部通过。这个收益只适用于短于 source 文件总长度的运行，完整
 16,784 步运行仍需读取完整 source 数据，不能把短运行收益外推到完整实验。
+
+也测量了将 source 文件中的 E/H 两个大数组并行读取的方案。完整 M、16,784 步
+source 在同一 A100 节点上的 `source_read_ms` 约从 19.6 s 降到 19.2 s，低于
+稳定收益阈值，因此没有保留额外的 I/O 线程复杂度。
