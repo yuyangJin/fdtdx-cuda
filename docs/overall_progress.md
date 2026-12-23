@@ -34,6 +34,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 |---|---|---|---|
 | 原始 fdtdx 0.6.2 JAX 路径 | reference | 作为唯一基准 | 提供 E/H/psi 和 source/detector 参考 |
 | C++ case/state 二进制接口 | 已完成 | 多组输入逐位一致 | 运行时不再需要 Python/JAX |
+| multi-GPU CLI 构建入口 | 已提交 `8cfc488` | Makefile 与 CMake 均可构建 `fdtd_multi_gpu`，纯 CUDA runtime 检查通过 | 补齐独立多 GPU 入口的可复现构建链路 |
 | CUDA E/H/CPML kernel | 已完成 | 随机、零场、lossy/lossless、周期边界、source、detector 测例通过 | 建立纯 CUDA 主路径 |
 | C++ source 和 detector API | 已完成 | short sequence 和 API/CLI 输出逐文件一致 | source、detector 可由 C++ 生成和消费 |
 | 多测例精度回归 | 已完成 | 逐元素 `array_equal`，通过测例的 max abs/max rel/nonzero 均为 0 | 覆盖 30 余组小中型输入和 kernel/区域级测试 |
