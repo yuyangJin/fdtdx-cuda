@@ -92,6 +92,54 @@ reference 逐字节一致，说明 shared-memory 读取本身可以保持精度�
 639.294--652.231 ms，差异处于测量波动范围。该路径没有稳定收益，已撤回，
 多材料输入继续使用通用索引路径。
 
+## 已撤回：component-major z-domain 局部布局（分支 `feat#172-domain-component-major`）
+
+### 实验目的
+
+当前正式 domain kernel 的局部场布局是按 z 平面交错存放三个场分量。该实验把
+局部 E/H/psi 改成按分量分区、每个 `(x,y)` 的 z 线连续的布局，期望改善 z
+方向邻居访问，并通过 GPU pack/unpack 处理非连续 halo 平面。实验同时加入了
+component-major 的 dense-psi 和 sparse-psi kernel，以及带 CUDA event 的异步
+halo copy。环境开关为 `FDTD_DOMAIN_COMPONENT_MAJOR=1`，没有改变默认路径。
+
+### 精度结果
+
+在 `octave` 双 A100、`nvcc -O3 --fmad=false -arch=sm_80` 下，以下测例均与
+未修改原始 fdtdx 的 dense-psi CUDA reference 逐字节一致，四个数组的
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`：
+
+- 11×9×15，4 步，随机非零 E/H/psi
+- 40×40×100，16 步，非零 CPML auxiliary
+- 80×80×600，16 步，零初始场的 sparse-psi case
+- 80×80×600，16 步，带 source 的 case
+
+这些结果证明布局、dense/sparse CPML 公式、source 注入、halo 交换和输出回收
+可以保持 bitwise 精度。精度通过不等于性能方案适合所有规模。
+
+### 同场景性能结果
+
+下面是异步 pack/Peer copy/unpack 版本的三次稳定 loop 测量。两条路径使用相同
+输入、步数、两张 A100、`FDTD_BATCH_DEPTH=16` 和编译选项。`loop_ms` 只表示
+时间推进循环，初始化和输出没有混入。component-major 的中规模 dense-psi
+路径明显变慢，大规模 sparse-psi 路径有小幅收益。
+
+| 规模和条件 | interleaved baseline loop_ms | component-major loop_ms | 变化 |
+|---|---:|---:|---:|
+| 40×40×100，1024 步，dense psi | 24.338 / 24.420 / 24.432 | 42.628 / 42.740 / 42.831 | **慢约 75%** |
+| 80×80×600，16,784 步，sparse psi | 2885.005 / 2886.001 / 2900.250 | 2794.350 / 2795.230 / 2796.009 | 快约 3.3% |
+
+主要原因是中等 z 深度下 component-major kernel 需要按 `(x,y)` 启动较多不满
+线程块，同时 dense-psi 仍需访问六组 auxiliary。大规模 sparse-psi 中，z 线
+连续访问的收益可以抵消一部分 pack/unpack 成本，但这个收益不能外推到 dense
+psi 或小、中规模。
+
+### 结论
+
+该实验已完整回退，未进入正式性能基线。它保留了一个重要 profiling 结论，
+即单独的 kernel benchmark 不能代表端到端 domain loop，halo 通信和不同 CPML
+状态的跨规模行为必须一起测量。后续若重新设计布局，必须先解决 dense-psi 的
+中规模回归，并再次通过小、中、大规模和随机非零状态验证后，才能进入正式分支。
+
 ## 选择性读取双 GPU case 文件（分支 `feat#156-selective-domain-case-read`）
 
 ### 动机和适用范围
