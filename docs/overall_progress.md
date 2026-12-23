@@ -7,6 +7,11 @@ Python 或 JAX。经过逐层精度回归和 A100 测量，稳定单偏振 M 案
 kernel 约为 2.49 s，端到端 wall time 约为 2.98 s，和原始 fdtdx 进程相比
 约为 22--28 倍量级。目标 50--100 倍尚未达到。
 
+2026-12-23 又修复了 z 域多 GPU kernel 对非零 CPML 初始状态的隐含零值假设。
+修复后，六组 E/H `psi` 在小、中规模和 temporal batching 测例中均与 dense-psi
+单 GPU reference 逐位一致。该修复提升的是适用输入范围和正确性，不把它计作
+性能加速。
+
 ## 算法和并行方式
 
 fdtdx 使用 Yee 网格表示电磁场。每个时间步先用旧的磁场 `H` 更新电场 `E`，
@@ -255,3 +260,5 @@ GPU 上使用 `cudaMemset`。含非零值或负零的输入仍使用原来的逐
 3.19 s，loop 同时受 psi halo 裁剪影响从约 3.11 s 降到 2.89 s，完整 wall time
 从约 6.85 s 降到 6.43 s。2、128、1024 步 source 结果均直接与未修改 fdtdx
 逐元素比较通过。新增回归还用非零初始 E 测试了旧的 H2D 路径。
+
+| 任意非零 CPML 初始状态修复 | 已提交 `9e0f71f` | 六组 E/H `psi` 均递推，A100 小/中规模和 batch depth 16 全部 bitwise 一致 | 修复通用性缺陷，无性能收益声明 |

@@ -1249,3 +1249,28 @@ CUDA 输出逐元素一致。E、H、psi_E、psi_H 均为 `array_equal=True`，
 进一步使用 source plane 位于分区边界的非均匀 point source，将深度 16 与旧逐步
 路径直接比较。1024 步的四类状态仍为 `array_equal=True`，`max_abs=0`、
 `max_rel=0`、`nonzero=0`。
+
+
+## 2026-12-23 多 GPU 非零 CPML 初始状态回归
+
+之前的 plane-major z 域 kernel 只递推 z 方向两组 `psi`，隐含了其余四组
+初始值为零的假设。原始 fdtdx 会保留并递推六组辅助量，因此这不满足通用
+输入要求。
+
+提交 `9e0f71f` 修复了该问题。kernel 现在会递推并写回 E/H 的六组 `psi`，
+curl 的三个分量分别使用 `(psi0, psi1)`、`(psi2, psi3)` 和 `(psi4, psi5)`。
+新增 `tests/check_multi_gpu_nonzero_psi.sh` 和
+`tests/generate_multi_size_case.py`，专门生成随机非零 E、H、`psi_E`、`psi_H`
+以及 z-profile CPML 输入，并和单 GPU 的 dense-psi reference 比较。
+
+在 octave 分区两张 NVIDIA A100 上的结果如下。
+
+| 输入 | 步数 | batch depth | E/H/psi_E/psi_H | 最大绝对误差 |
+|---|---:|---:|---|---:|
+| 11×9×15，随机非零 CPML | 4 | 1 | 全部 `array_equal=True` | 0 |
+| 11×9×15，随机非零 CPML | 4 | 2 | 全部 `array_equal=True` | 0 |
+| 9×8×63，随机非零 CPML | 20 | 16 | 全部 `array_equal=True` | 0 |
+
+该回归同时覆盖了分区边界的 psi halo 开启路径。它证明修复后的多 GPU 状态
+递推对任意非零初始辅助量保持逐位一致，但不代表多 GPU CLI 已经达到 50--100
+倍端到端加速。
