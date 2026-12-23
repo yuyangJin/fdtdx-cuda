@@ -32,6 +32,8 @@ struct Part {
   unsigned char* material = nullptr;
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
+  double slice_ms = 0.0, device_alloc_ms = 0.0, state_h2d_ms = 0.0;
+  double coeff_h2d_ms = 0.0, source_h2d_ms = 0.0;
 };
 
 std::vector<float> local_field(const std::vector<float>& full, int plane, int nz,
@@ -104,6 +106,7 @@ void allocate_part(Part& part, int device, int offset, int owned,
   part.local_nz = local_nz; part.plane = plane;
   const size_t field_count = static_cast<size_t>(3) * plane * local_nz;
   const size_t psi_count = static_cast<size_t>(6) * plane * local_nz;
+  const auto slice_start = std::chrono::steady_clock::now();
   // Only positive-zero input arrays use memset. Any nonzero or negative-zero
   // input keeps the original host slicing and H2D copy path.
   const auto e = zero_e ? std::vector<float>() : local_field(state.E, plane, nz, offset, owned);
@@ -113,6 +116,9 @@ void allocate_part(Part& part, int device, int offset, int owned,
   const auto a = local_profile(state.a, plane, nz, offset, owned);
   const auto b = local_profile(state.b, plane, nz, offset, owned);
   const auto ids = local_material(material, plane, nz, offset, owned);
+  part.slice_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - slice_start).count();
+  const auto alloc_start = std::chrono::steady_clock::now();
   check(cudaSetDevice(device), "set part device");
   check(cudaStreamCreateWithFlags(&part.stream, cudaStreamNonBlocking), "create stream");
   check(cudaEventCreateWithFlags(&part.ready, cudaEventDisableTiming), "create event");
@@ -126,6 +132,9 @@ void allocate_part(Part& part, int device, int offset, int owned,
   check(cudaMalloc(&part.a, a.size()*sizeof(float)), "alloc a");
   check(cudaMalloc(&part.b, b.size()*sizeof(float)), "alloc b");
   check(cudaMalloc(&part.material, ids.size()), "alloc material");
+  part.device_alloc_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - alloc_start).count();
+  const auto state_copy_start = std::chrono::steady_clock::now();
   if (zero_e) check(cudaMemset(part.e, 0, field_count*sizeof(float)), "zero E");
   else check(cudaMemcpy(part.e,e.data(),e.size()*sizeof(float),cudaMemcpyHostToDevice), "copy E");
   if (zero_h) check(cudaMemset(part.h, 0, field_count*sizeof(float)), "zero H");
@@ -134,16 +143,24 @@ void allocate_part(Part& part, int device, int offset, int owned,
   else check(cudaMemcpy(part.pe,pe.data(),pe.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi E");
   if (zero_ph) check(cudaMemset(part.ph, 0, psi_count*sizeof(float)), "zero psi H");
   else check(cudaMemcpy(part.ph,ph.data(),ph.size()*sizeof(float),cudaMemcpyHostToDevice), "copy psi H");
+  part.state_h2d_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - state_copy_start).count();
+  const auto coeff_copy_start = std::chrono::steady_clock::now();
   check(cudaMemcpy(part.a,a.data(),a.size()*sizeof(float),cudaMemcpyHostToDevice), "copy a");
   check(cudaMemcpy(part.b,b.data(),b.size()*sizeof(float),cudaMemcpyHostToDevice), "copy b");
   check(cudaMemcpy(part.material,ids.data(),ids.size(),cudaMemcpyHostToDevice), "copy material");
+  part.coeff_h2d_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - coeff_copy_start).count();
   const bool source_is_local = source_bytes > 0 &&
       source_z >= offset && source_z < offset + owned;
   if (source_is_local) {
+    const auto source_copy_start = std::chrono::steady_clock::now();
     check(cudaMalloc(&part.src_e,source_bytes), "alloc source E");
     check(cudaMalloc(&part.src_h,source_bytes), "alloc source H");
     check(cudaMemcpy(part.src_e,source_e.data(),source_bytes,cudaMemcpyHostToDevice), "copy source E");
     check(cudaMemcpy(part.src_h,source_h.data(),source_bytes,cudaMemcpyHostToDevice), "copy source H");
+    part.source_h2d_ms = std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now() - source_copy_start).count();
   }
 }
 
@@ -394,6 +411,9 @@ int main(int argc, char** argv) {
   const double output_start_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
   const double total_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  const auto max_part_metric = [&](auto selector) {
+    return std::max(selector(parts[0]), selector(parts[1]));
+  };
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
