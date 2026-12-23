@@ -1646,3 +1646,23 @@ bitwise 回归通过。将 native z-profile 临时复制到 constant memory 的�
 通过了 bitwise 检查，但没有超过全局 profile 读取路径，因此没有合入。这个结果
 表明当前 native M 的主要瓶颈仍然是场更新阶段的数据访问和时间推进方式，线程数
 调优只能带来约 0.4% 的小幅收益。
+
+## CPML psi halo 通信裁剪
+
+temporal halo batching 原先每批都传输 E、H、`psi_E`、`psi_H` 四类边界状态。
+对 z 分区位于无 CPML 区域的输入，边界附近的 CPML 系数和初始 psi 都是零，后续
+更新会继续保持为零，因此不需要传输 psi。当前实现启动前检查交换区域。只要
+发现非零 CPML 系数或初始 psi，就保留完整 psi halo 交换，适用于 CPML 穿过分区
+边界的输入。
+
+在 octave 双 A100、真实 M 输入、80×80×600、16,784 步上的三次测量为：
+
+| 版本 | loop 平均 | 完整 wall time 平均 |
+|---|---:|---:|
+| 原 temporal batch | 3.104 s | 4.845 s |
+| psi halo 自动裁剪 | 2.887 s | 4.619 s |
+
+loop 约为 1.07 倍，完整 wall time 约降低 4.7%。真实 M source 精度矩阵的 2、
+128、1024 步均直接与未修改 fdtdx 0.6.2 比较并逐位通过。把 CPML 系数放到
+分区边界的合成输入会选择完整 psi 交换路径，该结果与旧版本和单 GPU CUDA
+输出均逐字节一致。

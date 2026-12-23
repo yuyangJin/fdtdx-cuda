@@ -187,6 +187,26 @@ psi_H 均与单 GPU CUDA 输出逐元素一致，最大绝对误差和非零差�
 参数扫描可复现运行 `scripts/benchmark_multi_gpu_batch.sh`，默认比较深度 1、8、
 16、32、64。
 
+### 多 GPU CPML 辅助状态通信裁剪
+
+在 temporal halo batching 中，E/H 场必须交换边界重叠层。CPML 的 `psi_E` 和
+`psi_H` 只有在分区边界附近存在非零 CPML 系数或非零初始 psi 时才需要交换。
+新增了运行时检查。真实 M 输入的 z 分区位于无 CPML 的内部区域，因此四组 psi
+peer copy 可以跳过。对于边界附近存在 CPML 的输入，检查会自动恢复 psi halo
+交换。
+
+真实 M、80×80×600、16,784 步、双 A100 的三次复测如下。
+
+| 路径 | 平均 loop | 平均完整 wall time | 精度 |
+|---|---:|---:|---|
+| 原 batch halo | 3.104 s | 4.845 s | 通过 |
+| 跳过无效 psi halo | 2.887 s | 4.619 s | 通过 |
+
+loop 约提升 1.07 倍，完整 wall time 约降低 4.7%。设置了分区边界 CPML 系数的
+合成输入会自动进入 `psi_halo_exchange=enabled` 路径。该输入与旧实现逐字节
+一致，并且与单 GPU CUDA 状态逐字节一致。这个优化只减少冗余通信，不改变任何
+E/H/CPML 更新算术。
+
 ## 已测试但没有纳入正式代码的方案
 
 - 全 x/y plane shared-memory staging，收益约 0.05%，属于噪声范围。

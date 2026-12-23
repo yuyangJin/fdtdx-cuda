@@ -236,6 +236,32 @@ int main(int argc, char** argv) {
     batch_depth = 1;
   }
   const int effective_halo = batch_depth > 1 ? batch_depth + 1 : 0;
+  // CPML memory only needs a halo exchange when it can be nonzero at the
+  // partition boundary. If all exchanged planes have zero CPML ``a``
+  // coefficients and zero initial psi state, the update keeps psi exactly
+  // zero there, so copying it every batch is redundant. E/H halos remain
+  // unconditional. The check is conservative for arbitrary input states.
+  bool exchange_psi_halo = false;
+  if (effective_halo > 0) {
+    const int first_z = std::max(0, split - effective_halo);
+    const int last_z = std::min(nz, split + effective_halo);
+    for (int k = first_z; k < last_z && !exchange_psi_halo; ++k) {
+      for (int comp = 0; comp < 6 && !exchange_psi_halo; ++comp) {
+        const size_t base = static_cast<size_t>(comp) * n;
+        for (int p = 0; p < plane; ++p) {
+          const size_t q = static_cast<size_t>(p) * nz + k;
+          if (state.a[base + q] != 0.0f ||
+              state.psi_E[base + q] != 0.0f ||
+              state.psi_H[base + q] != 0.0f) {
+            exchange_psi_halo = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  std::fprintf(stderr, "psi_halo_exchange=%s\n",
+               exchange_psi_halo ? "enabled" : "skipped");
   Part parts[2];
   const int offset_a = 0, owned_a = split + effective_halo;
   const int offset_b = split - effective_halo, owned_b = nz - offset_b;
@@ -275,18 +301,20 @@ int main(int argc, char** argv) {
                        a_upper-count,b_lower,3,count);
         exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,
                        1+effective_halo, a_upper,3,count);
-        exchange_async(parts[0],parts[1],parts[0].pe,parts[1].pe,
-                       a_upper-count,b_lower,6,count);
-        exchange_async(parts[1],parts[0],parts[1].pe,parts[0].pe,
-                       1+effective_halo, a_upper,6,count);
         exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,
                        a_upper-count,b_lower,3,count);
         exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,
                        1+effective_halo, a_upper,3,count);
-        exchange_async(parts[0],parts[1],parts[0].ph,parts[1].ph,
-                       a_upper-count,b_lower,6,count);
-        exchange_async(parts[1],parts[0],parts[1].ph,parts[0].ph,
-                       1+effective_halo, a_upper,6,count);
+        if (exchange_psi_halo) {
+          exchange_async(parts[0],parts[1],parts[0].pe,parts[1].pe,
+                         a_upper-count,b_lower,6,count);
+          exchange_async(parts[1],parts[0],parts[1].pe,parts[0].pe,
+                         1+effective_halo, a_upper,6,count);
+          exchange_async(parts[0],parts[1],parts[0].ph,parts[1].ph,
+                         a_upper-count,b_lower,6,count);
+          exchange_async(parts[1],parts[0],parts[1].ph,parts[0].ph,
+                         1+effective_halo, a_upper,6,count);
+        }
       }
       const int local_steps = std::min(batch_depth, steps-base);
       for (int t = 0; t < local_steps; ++t) {
