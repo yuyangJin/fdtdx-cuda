@@ -242,18 +242,67 @@ int main(int argc, char** argv) {
         std::chrono::steady_clock::now() - source_read_start).count();
   }
   const int nx=state.shape.nx,ny=state.shape.ny,nz=state.shape.nz,plane=nx*ny,n=plane*nz;
-  std::unordered_map<unsigned,int> material_map; std::vector<float> materials; std::vector<unsigned char> material(n);
+  const auto material_start = std::chrono::steady_clock::now();
+  std::unordered_map<unsigned,int> material_map;
+  std::vector<unsigned> material_bits;
+  std::vector<float> materials;
+  std::vector<unsigned char> material(n);
   for(int q=0;q<n;++q){
     unsigned bits; std::memcpy(&bits,&state.inv_eps[q],sizeof(bits));
-    auto it=material_map.find(bits);
-    if(it==material_map.end()){int id=static_cast<int>(materials.size()); if(id>=256)return 1; material_map.emplace(bits,id); materials.push_back(state.inv_eps[q]); material[q]=static_cast<unsigned char>(id);}
-    else material[q]=static_cast<unsigned char>(it->second);
+    int id = -1;
+    if (material_bits.size() < 8) {
+      for (size_t candidate = 0; candidate < material_bits.size(); ++candidate) {
+        if (material_bits[candidate] == bits) {
+          id = static_cast<int>(candidate);
+          break;
+        }
+      }
+    } else {
+      const auto it = material_map.find(bits);
+      if (it != material_map.end()) id = it->second;
+    }
+    if (id < 0) {
+      id = static_cast<int>(materials.size());
+      if (id >= 256) return 1;
+      material_bits.push_back(bits);
+      materials.push_back(state.inv_eps[q]);
+      if (material_bits.size() == 8) {
+        for (size_t candidate = 0; candidate < material_bits.size(); ++candidate)
+          material_map.emplace(material_bits[candidate], static_cast<int>(candidate));
+      } else if (material_bits.size() > 8) {
+        material_map.emplace(bits, id);
+      }
+    }
+    material[q] = static_cast<unsigned char>(id);
     if(state.inv_eps[n+q]!=state.inv_eps[q] || state.inv_eps[2*n+q]!=state.inv_eps[q]){std::fprintf(stderr,"case is not isotropic\n");return 1;}
   }
-  for(int comp=0;comp<6;++comp) for(int k=0;k<nz;++k){
-    const float av=state.a[comp*n+k], bv=state.b[comp*n+k];
-    for(int p=0;p<plane;++p) if(state.a[comp*n+p*nz+k]!=av || state.b[comp*n+p*nz+k]!=bv){std::fprintf(stderr,"profile is not z separable\n");return 1;}
+  const double material_map_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - material_start).count();
+  const auto profile_check_start = std::chrono::steady_clock::now();
+  for (int comp = 0; comp < 6; ++comp) {
+    const float* a_profile = state.a + comp * n;
+    const float* b_profile = state.b + comp * n;
+    for (int p = 1; p < plane; ++p) {
+      const bool a_bytes_differ = std::memcmp(a_profile + p * nz, a_profile,
+                                               static_cast<size_t>(nz) * sizeof(float)) != 0;
+      const bool b_bytes_differ = std::memcmp(b_profile + p * nz, b_profile,
+                                               static_cast<size_t>(nz) * sizeof(float)) != 0;
+      if (a_bytes_differ || b_bytes_differ) {
+        // Preserve the old scalar comparison semantics for cases such as
+        // positive/negative zero. The byte comparison is the common fast
+        // path for ordinary finite profile data.
+        for (int k = 0; k < nz; ++k) {
+          if (a_profile[p * nz + k] != a_profile[k] ||
+              b_profile[p * nz + k] != b_profile[k]) {
+            std::fprintf(stderr,"profile is not z separable\n");
+            return 1;
+          }
+        }
+      }
+    }
   }
+  const double profile_check_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - profile_check_start).count();
   int device_count=0; check(cudaGetDeviceCount(&device_count),"get device count"); if(device_count<2){std::fprintf(stderr,"requires two GPUs\n");return 3;}
   const int source_z=has_source?source.source_z:-1;
   const int source_bytes=has_source?steps*3*plane*sizeof(float):0;
@@ -276,10 +325,15 @@ int main(int argc, char** argv) {
   const auto positive_zero = [](float value) {
     return value == 0.0f && !std::signbit(value);
   };
-  const bool zero_e = std::all_of(state.E, state.E + 3 * n, positive_zero);
-  const bool zero_h = std::all_of(state.H, state.H + 3 * n, positive_zero);
-  const bool zero_pe = std::all_of(state.psi_E, state.psi_E + 6 * n, positive_zero);
-  const bool zero_ph = std::all_of(state.psi_H, state.psi_H + 6 * n, positive_zero);
+  const auto zero_scan_start = std::chrono::steady_clock::now();
+  bool zero_e = false, zero_h = false, zero_pe = false, zero_ph = false;
+  std::thread zero_e_scan([&] { zero_e = std::all_of(state.E, state.E + 3 * n, positive_zero); });
+  std::thread zero_h_scan([&] { zero_h = std::all_of(state.H, state.H + 3 * n, positive_zero); });
+  std::thread zero_pe_scan([&] { zero_pe = std::all_of(state.psi_E, state.psi_E + 6 * n, positive_zero); });
+  std::thread zero_ph_scan([&] { zero_ph = std::all_of(state.psi_H, state.psi_H + 6 * n, positive_zero); });
+  zero_e_scan.join(); zero_h_scan.join(); zero_pe_scan.join(); zero_ph_scan.join();
+  const double zero_scan_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - zero_scan_start).count();
   std::fprintf(stderr, "initial_zero_states=E:%s H:%s psi_E:%s psi_H:%s\n",
                zero_e ? "true" : "false", zero_h ? "true" : "false",
                zero_pe ? "true" : "false", zero_ph ? "true" : "false");
@@ -416,6 +470,6 @@ int main(int argc, char** argv) {
   const auto max_part_metric = [&](auto selector) {
     return std::max(selector(parts[0]), selector(parts[1]));
   };
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f material_map_ms=%.3f profile_check_ms=%.3f zero_scan_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,material_map_ms,profile_check_ms,zero_scan_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
