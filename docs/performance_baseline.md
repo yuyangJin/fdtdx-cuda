@@ -2233,3 +2233,40 @@ kernel 加速**。一次端到端 wall-time 对照为默认 5.31 s、auto 5.63 s
 
 该改动改善的是使用方式和跨规模保护，主要收益仍停留在 propagation kernel 层。
 50–100 倍总体目标没有因这项改动而改变。
+
+## #178 · z-profile 初始化跳过无效系数数组
+
+### 瓶颈证据
+
+z-profile kernel 在编译期已经把完整的 `a`、`b`、`invk`、`inv_mu`、`sigma_e` 和
+`sigma_h` 三维数组路径裁掉，实际只使用 constant-memory 中的 z profile、材料
+ID 表和场状态。此前主机端仍然为这些数组分配显存并全部执行 H2D 拷贝，造成
+初始化阶段的额外显存流量。#178 在 z-profile 已验证后跳过这些数组的显存分配和
+拷贝，非 z-profile 输入继续使用完整通用路径。
+
+新增的 `device_setup_s` 只统计设备分配、profile/material 拷贝、场状态拷贝和
+source/detector 设备准备，不包含 case 文件读取、kernel 计算和最终状态写入。
+
+### A100 对照
+
+使用同一 `80×80×600` M case、128 步、单张 `octave` A100、`sm_80`、
+`nvcc -O3 --fmad=false`。baseline 和优化版本各重复三次，设备初始化计时如下。
+
+| 路径 | 三次 `device_setup_s` | 平均 | 其他结果 |
+|---|---:|---:|---|
+| 原始 z-profile 初始化 | 0.1086 / 0.1090 / 0.1104 s | 0.1093 s | kernel 结果作为 baseline |
+| 跳过无效系数数组 | 0.0714 / 0.0712 / 0.0703 s | 0.0710 s | 约 **35.1% 初始化加速** |
+
+kernel 时间保持在同一测量波动范围内，约 0.042–0.046 s。该改动优化的是设备
+初始化，不把初始化 speedup 写成传播 kernel speedup，也不外推为端到端 speedup。
+
+### 精度和回退验证
+
+- `80×80×600` z-profile case，128 步，优化前后状态文件 `cmp` 逐字节一致。
+- `40×40×100` 中规模 case 保留完整路径，优化前后逐字节一致。
+- generic time-block 显式路径与未修改原始 fdtdx reference 的 E/H/psi 回归继续
+  通过，四个数组均 `array_equal=True`，最大绝对/相对误差和非零差异数为 0。
+- `pure_cuda_runtime_passed=True`。
+
+适用条件由运行时 `z_profile` 验证结果决定。非 z-profile 输入不会使用该裁剪
+路径，因此保持原有数组访问语义。

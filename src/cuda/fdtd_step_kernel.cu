@@ -496,7 +496,10 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     std::fprintf(stderr, "--generic-time-block currently supports no checkpoint or trace output\n");
     return 1;
   }
-  float *dE,*dH,*dpE,*dpH,*da,*db,*dik,*die,*dim,*dse,*dsh, *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
+  const auto device_setup_start = std::chrono::steady_clock::now();
+  float *dE,*dH,*dpE,*dpH;
+  float *da=nullptr,*db=nullptr,*dik=nullptr,*die=nullptr,*dim=nullptr,*dse=nullptr,*dsh=nullptr;
+  float *dpartial=nullptr, *drecord=nullptr, *dtrace=nullptr;
   float *generic_source_e_d = nullptr, *generic_source_h_d = nullptr;
   int *generic_step_base_d = nullptr;
   int *generic_step_base_h = nullptr;
@@ -511,13 +514,14 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     da=profiles;
     db=profiles+6*nz;
     dik=die=dim=dse=dsh=nullptr;
+  } else if (z_profile) {
+    // The z-profile kernels read CPML coefficients and isotropic material
+    // values from constant memory plus the compact material-id table.  The
+    // full per-cell coefficient arrays are compile-time dead arguments on
+    // this path, so leave their device pointers null and avoid allocating or
+    // copying them.  Non-z-profile inputs retain the general path below.
   } else {
     CUDA_OK(alloc(&da,a.size()*nf)); CUDA_OK(alloc(&db,b.size()*nf)); CUDA_OK(alloc(&dik,ik.size()*nf)); CUDA_OK(alloc(&die,ie.size()*nf)); CUDA_OK(alloc(&dim,im.size()*nf)); CUDA_OK(alloc(&dse,se.size()*nf)); CUDA_OK(alloc(&dsh,sh.size()*nf));
-    if (generic_time_block_width) {
-      CUDA_OK(cudaMalloc(&generic_profiles, 12ull*nz*nf));
-      CUDA_OK(cudaMemcpy(generic_profiles, a_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
-      CUDA_OK(cudaMemcpy(generic_profiles + 6ull*nz, b_profile.data(), 6ull*nz*nf, cudaMemcpyHostToDevice));
-    }
   }
   if (in_place) {
     dEo=dE; dHo=dH; dpEo=dpE; dpHo=dpH;
@@ -580,7 +584,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     CUDA_OK(cudaMemset(dpH, 0, 2*field_bytes));
   } else {
     CUDA_OK(copy(dE,E)); CUDA_OK(copy(dH,H)); CUDA_OK(copy(dpE,pE)); CUDA_OK(copy(dpH,pH));
-    CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
+    if (!z_profile) {
+      CUDA_OK(copy(da,a)); CUDA_OK(copy(db,b)); CUDA_OK(copy(dik,ik)); CUDA_OK(copy(die,ie)); CUDA_OK(copy(dim,im)); CUDA_OK(copy(dse,se)); CUDA_OK(copy(dsh,sh));
+    }
   }
   if (uniform) {
     std::fprintf(stderr,"uniform_substrate=true\n");
@@ -650,6 +656,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     if (fast_detector) CUDA_OK(cudaMalloc((void**)&drecord,2ull*plane*nf));
     if (record_detector) CUDA_OK(cudaMalloc((void**)&drecord,(size_t)steps*plane*2*nf));
   }
+  const double device_setup_s = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - device_setup_start).count();
+  std::fprintf(stderr, "device_setup_s %.9f\n", device_setup_s);
   const int trace_q = trace_enabled ? (trace_i * ny + trace_j) * nz + trace_k : -1;
   if (trace_enabled) CUDA_OK(cudaMalloc((void**)&dtrace, static_cast<size_t>(steps) * 18 * nf));
   bool material_lossless = lossless;
