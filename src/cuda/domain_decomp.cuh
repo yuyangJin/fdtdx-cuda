@@ -90,9 +90,12 @@ __global__ void update_interleaved_z_profile(
       psi_out[6 * q + 2] = p2;
     }
     const float ie = c_inv_eps_values[material_id[q]];
-    field_out[3 * q + 0] = E_in[3 * q + 0] + (c * ie) * (dyHz - (dzHy + p1));
-    field_out[3 * q + 1] = E_in[3 * q + 1] + (c * ie) * ((dzHx + p2) - dxHz);
-    field_out[3 * q + 2] = E_in[3 * q + 2] + (c * ie) * (dxHy - dyHx);
+    // Match update_e_kernel's material_first=false order exactly. The
+    // mathematically equivalent (c*ie)*curl form changes float32 rounding for
+    // nonzero arbitrary initial fields.
+    field_out[3 * q + 0] = E_in[3 * q + 0] + (c * (dyHz - (dzHy + p1))) * ie;
+    field_out[3 * q + 1] = E_in[3 * q + 1] + (c * ((dzHx + p2) - dxHz)) * ie;
+    field_out[3 * q + 2] = E_in[3 * q + 2] + (c * (dxHy - dyHx)) * ie;
   } else {
     const float e0 = opposite[3 * q + 0], e1 = opposite[3 * q + 1], e2 = opposite[3 * q + 2];
     const float dyEz = opposite[3 * qp_j + 2] - e2;
@@ -344,17 +347,24 @@ __global__ void update_global_q_interleaved_z_profile(
     const float dxHy = h1 - opposite[3 * qm_i + 1];
     const float dyHx = h0 - opposite[3 * qm_j + 0];
     const int profile = 2 * nz_local + lk;
-    const float p0 = 0.0f;
-    float p1 = 0.0f, p2 = 0.0f;
-    if (a[profile] != 0.0f) {
-      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
-      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
-      psi_out[6 * q + 1] = p1;
-      psi_out[6 * q + 2] = p2;
-    }
+    // In the z-profile path the x/y CPML coefficients are zero, so their
+    // recurrence is psi_out = psi_in. Preserve those four auxiliary values
+    // for arbitrary nonzero initial states instead of relying on zero-init.
+    const float p0 = psi_in[6 * q + 0];
+    float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
+    float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
+    const float p3 = psi_in[6 * q + 3];
+    const float p4 = psi_in[6 * q + 4];
+    const float p5 = psi_in[6 * q + 5];
+    psi_out[6 * q + 1] = p1;
+    psi_out[6 * q + 2] = p2;
+    psi_out[6 * q + 0] = p0;
+    psi_out[6 * q + 3] = p3;
+    psi_out[6 * q + 4] = p4;
+    psi_out[6 * q + 5] = p5;
     const float cx = (dyHz + p0) - (dzHy + p1);
-    const float cy = (dzHx + p2) - (dxHz + p0);
-    const float cz = (dxHy + p0) - (dyHx + p0);
+    const float cy = (dzHx + p2) - (dxHz + p3);
+    const float cz = (dxHy + p4) - (dyHx + p5);
     const float ie = c_inv_eps_values[material_id[q]];
     field_out[3 * q + 0] = field_in[3 * q + 0] + (c * cx) * ie;
     field_out[3 * q + 1] = field_in[3 * q + 1] + (c * cy) * ie;
@@ -373,17 +383,23 @@ __global__ void update_global_q_interleaved_z_profile(
     const float dxEy = opposite[3 * qp_i + 1] - e1;
     const float dyEx = opposite[3 * qp_j + 0] - e0;
     const int profile = 5 * nz_local + lk;
-    const float p0 = 0.0f;
-    float p1 = 0.0f, p2 = 0.0f;
-    if (a[profile] != 0.0f) {
-      p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
-      p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
-      psi_out[6 * q + 1] = p1;
-      psi_out[6 * q + 2] = p2;
-    }
+    // See the electric update above. Components without a z-profile CPML
+    // term still have b=1 and must carry arbitrary input memory forward.
+    const float p0 = psi_in[6 * q + 0];
+    float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
+    float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
+    const float p3 = psi_in[6 * q + 3];
+    const float p4 = psi_in[6 * q + 4];
+    const float p5 = psi_in[6 * q + 5];
+    psi_out[6 * q + 1] = p1;
+    psi_out[6 * q + 2] = p2;
+    psi_out[6 * q + 0] = p0;
+    psi_out[6 * q + 3] = p3;
+    psi_out[6 * q + 4] = p4;
+    psi_out[6 * q + 5] = p5;
     const float cx = (dyEz + p0) - (dzEy + p1);
-    const float cy = (dzEx + p2) - (dxEz + p0);
-    const float cz = (dxEy + p0) - (dyEx + p0);
+    const float cy = (dzEx + p2) - (dxEz + p3);
+    const float cz = (dxEy + p4) - (dyEx + p5);
     field_out[3 * q + 0] = field_in[3 * q + 0] - c * cx;
     field_out[3 * q + 1] = field_in[3 * q + 1] - c * cy;
     field_out[3 * q + 2] = field_in[3 * q + 2] - c * cz;

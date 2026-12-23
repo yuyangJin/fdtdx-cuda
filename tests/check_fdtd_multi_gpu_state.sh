@@ -16,9 +16,11 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/fdtd-multi-gpu.XXXXXX")"
 trap 'rm -rf "${tmp}"' EXIT
 if [[ -n "${SOURCE}" ]]; then
   "${ROOT}/build/fdtd_multi_gpu" "${CASE}" "${tmp}/multi.bin" "${STEPS}" "${SOURCE}"
-  "${ROOT}/build/fdtd_step_kernel" "${CASE}" "${tmp}/single.bin" "${STEPS}" "${SOURCE}" >/dev/null
+  # The unmodified fdtdx reference retains all six CPML auxiliary arrays.
+  "${ROOT}/build/fdtd_step_kernel" "${CASE}" "${tmp}/single.bin" "${STEPS}" "${SOURCE}" --dense-psi >/dev/null
 else
   "${ROOT}/build/fdtd_multi_gpu" "${CASE}" "${tmp}/multi.bin" "${STEPS}"
-  "${ROOT}/build/fdtd_step_kernel" "${CASE}" "${tmp}/single.bin" "${STEPS}" >/dev/null
+  # The unmodified fdtdx reference retains all six CPML auxiliary arrays.
+  "${ROOT}/build/fdtd_step_kernel" "${CASE}" "${tmp}/single.bin" "${STEPS}" --dense-psi >/dev/null
 fi
 exec "${CONDA_PREFIX}/bin/python" "${ROOT}/tests/compare_state.py" "${tmp}/single.bin" "${tmp}/multi.bin"
