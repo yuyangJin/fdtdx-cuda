@@ -43,6 +43,10 @@ struct MappedDomainCaseData {
   const float* a = nullptr;
   const float* b = nullptr;
   const float* inv_eps = nullptr;
+  bool E_file_hole = false;
+  bool H_file_hole = false;
+  bool psi_E_file_hole = false;
+  bool psi_H_file_hole = false;
   void* mapping = nullptr;
   std::size_t mapping_bytes = 0;
 };

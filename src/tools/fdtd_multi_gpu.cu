@@ -327,10 +327,18 @@ int main(int argc, char** argv) {
   };
   const auto zero_scan_start = std::chrono::steady_clock::now();
   bool zero_e = false, zero_h = false, zero_pe = false, zero_ph = false;
-  std::thread zero_e_scan([&] { zero_e = std::all_of(state.E, state.E + 3 * n, positive_zero); });
-  std::thread zero_h_scan([&] { zero_h = std::all_of(state.H, state.H + 3 * n, positive_zero); });
-  std::thread zero_pe_scan([&] { zero_pe = std::all_of(state.psi_E, state.psi_E + 6 * n, positive_zero); });
-  std::thread zero_ph_scan([&] { zero_ph = std::all_of(state.psi_H, state.psi_H + 6 * n, positive_zero); });
+  std::thread zero_e_scan([&] {
+    zero_e = state.E_file_hole || std::all_of(state.E, state.E + 3 * n, positive_zero);
+  });
+  std::thread zero_h_scan([&] {
+    zero_h = state.H_file_hole || std::all_of(state.H, state.H + 3 * n, positive_zero);
+  });
+  std::thread zero_pe_scan([&] {
+    zero_pe = state.psi_E_file_hole || std::all_of(state.psi_E, state.psi_E + 6 * n, positive_zero);
+  });
+  std::thread zero_ph_scan([&] {
+    zero_ph = state.psi_H_file_hole || std::all_of(state.psi_H, state.psi_H + 6 * n, positive_zero);
+  });
   zero_e_scan.join(); zero_h_scan.join(); zero_pe_scan.join(); zero_ph_scan.join();
   const double zero_scan_ms = std::chrono::duration<double,std::milli>(
       std::chrono::steady_clock::now() - zero_scan_start).count();

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cerrno>
 #include <fstream>
 #include <limits>
 #include <ostream>
@@ -41,6 +42,19 @@ bool valid_shape(const GridShape& shape, std::size_t* cells) {
 
 bool fail(std::string* error, const char* message) {
   if (error != nullptr) *error = message;
+  return false;
+}
+
+bool file_range_is_hole(int fd, std::uint64_t offset, std::uint64_t length,
+                        bool* supported) {
+  *supported = true;
+  const off_t start = static_cast<off_t>(offset);
+  const off_t end = static_cast<off_t>(offset + length);
+  errno = 0;
+  const off_t data = ::lseek(fd, start, SEEK_DATA);
+  if (data >= 0) return data >= end;
+  if (errno == ENXIO) return true;
+  if (errno == EINVAL || errno == ENOTSUP) *supported = false;
   return false;
 }
 
@@ -250,8 +264,10 @@ bool map_domain_case_file(const std::string& path, MappedDomainCaseData& output,
   }
   void* mapping = ::mmap(nullptr, static_cast<std::size_t>(expected), PROT_READ,
                          MAP_PRIVATE, fd, 0);
-  ::close(fd);
-  if (mapping == MAP_FAILED) return fail(error, "failed to map input");
+  if (mapping == MAP_FAILED) {
+    ::close(fd);
+    return fail(error, "failed to map input");
+  }
   const auto* bytes = static_cast<const unsigned char*>(mapping);
   MappedDomainCaseData candidate;
   candidate.shape = shape;
@@ -271,6 +287,29 @@ bool map_domain_case_file(const std::string& path, MappedDomainCaseData& output,
   candidate.b = take(6 * cells);
   (void)take(6 * cells);  // invk
   candidate.inv_eps = take(3 * cells);
+  bool extent_supported = true;
+  std::size_t array_offset = sizeof(shape);
+  const std::uint64_t e_bytes = static_cast<std::uint64_t>(3 * cells) * kFloatBytes;
+  const std::uint64_t psi_bytes = static_cast<std::uint64_t>(6 * cells) * kFloatBytes;
+  bool supported = true;
+  candidate.E_file_hole = file_range_is_hole(fd, array_offset, e_bytes, &supported);
+  extent_supported = extent_supported && supported;
+  array_offset += e_bytes;
+  candidate.H_file_hole = file_range_is_hole(fd, array_offset, e_bytes, &supported);
+  extent_supported = extent_supported && supported;
+  array_offset += e_bytes;
+  candidate.psi_E_file_hole = file_range_is_hole(fd, array_offset, psi_bytes, &supported);
+  extent_supported = extent_supported && supported;
+  array_offset += psi_bytes;
+  candidate.psi_H_file_hole = file_range_is_hole(fd, array_offset, psi_bytes, &supported);
+  extent_supported = extent_supported && supported;
+  if (!extent_supported) {
+    candidate.E_file_hole = false;
+    candidate.H_file_hole = false;
+    candidate.psi_E_file_hole = false;
+    candidate.psi_H_file_hole = false;
+  }
+  ::close(fd);
   output = candidate;
   return true;
 }
