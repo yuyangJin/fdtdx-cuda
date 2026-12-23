@@ -157,8 +157,19 @@ void allocate_part(Part& part, int device, int offset, int owned,
     const auto source_copy_start = std::chrono::steady_clock::now();
     check(cudaMalloc(&part.src_e,source_bytes), "alloc source E");
     check(cudaMalloc(&part.src_h,source_bytes), "alloc source H");
-    check(cudaMemcpy(part.src_e,source_e,source_bytes,cudaMemcpyHostToDevice), "copy source E");
-    check(cudaMemcpy(part.src_h,source_h,source_bytes,cudaMemcpyHostToDevice), "copy source H");
+    cudaStream_t source_stream_e = nullptr, source_stream_h = nullptr;
+    check(cudaStreamCreateWithFlags(&source_stream_e, cudaStreamNonBlocking),
+          "create source E stream");
+    check(cudaStreamCreateWithFlags(&source_stream_h, cudaStreamNonBlocking),
+          "create source H stream");
+    check(cudaMemcpyAsync(part.src_e,source_e,source_bytes,cudaMemcpyHostToDevice,
+                          source_stream_e), "copy source E");
+    check(cudaMemcpyAsync(part.src_h,source_h,source_bytes,cudaMemcpyHostToDevice,
+                          source_stream_h), "copy source H");
+    check(cudaStreamSynchronize(source_stream_e), "sync source E copy");
+    check(cudaStreamSynchronize(source_stream_h), "sync source H copy");
+    check(cudaStreamDestroy(source_stream_e), "destroy source E stream");
+    check(cudaStreamDestroy(source_stream_h), "destroy source H stream");
     part.source_h2d_ms = std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now() - source_copy_start).count();
   }
