@@ -184,6 +184,8 @@ psi_H 均与单 GPU CUDA 输出逐元素一致，最大绝对误差和非零差�
 完整多 GPU CLI wall time 约提升 1.15 倍。16784 步 source、16784 步 no-source、
 1023 步尾部和 1024 步 direct original-fdtdx 矩阵均通过四类状态逐元素比较。
 设置 `FDTD_BATCH_DEPTH=1` 可以回退到逐步交换的旧路径。
+参数扫描可复现运行 `scripts/benchmark_multi_gpu_batch.sh`，默认比较深度 1、8、
+16、32、64。
 
 ## 已测试但没有纳入正式代码的方案
 
