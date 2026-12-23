@@ -95,8 +95,8 @@ void allocate_part(Part& part, int device, int offset, int owned,
                    const fdtdx_cuda::CaseData& state,
                    const std::vector<unsigned char>& material,
                    const std::vector<float>& materials,
-                   const std::vector<float>& source_e,
-                   const std::vector<float>& source_h, int source_bytes, int source_z,
+                   const float* source_e, const float* source_h,
+                   int source_bytes, int source_z,
                    bool zero_e, bool zero_h, bool zero_pe, bool zero_ph) {
   const int nx = state.shape.nx, ny = state.shape.ny, nz = state.shape.nz;
   const int plane = nx * ny;
@@ -157,8 +157,8 @@ void allocate_part(Part& part, int device, int offset, int owned,
     const auto source_copy_start = std::chrono::steady_clock::now();
     check(cudaMalloc(&part.src_e,source_bytes), "alloc source E");
     check(cudaMalloc(&part.src_h,source_bytes), "alloc source H");
-    check(cudaMemcpy(part.src_e,source_e.data(),source_bytes,cudaMemcpyHostToDevice), "copy source E");
-    check(cudaMemcpy(part.src_h,source_h.data(),source_bytes,cudaMemcpyHostToDevice), "copy source H");
+    check(cudaMemcpy(part.src_e,source_e,source_bytes,cudaMemcpyHostToDevice), "copy source E");
+    check(cudaMemcpy(part.src_h,source_h,source_bytes,cudaMemcpyHostToDevice), "copy source H");
     part.source_h2d_ms = std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now() - source_copy_start).count();
   }
@@ -228,12 +228,12 @@ int main(int argc, char** argv) {
   if (!fdtdx_cuda::read_case_file_domain(case_path,state,&error)) { std::fprintf(stderr,"read case failed: %s\n",error.c_str()); return 1; }
   const double case_read_ms = std::chrono::duration<double,std::milli>(
       std::chrono::steady_clock::now() - case_read_start).count();
-  fdtdx_cuda::SourceData source;
+  fdtdx_cuda::MappedSourceData source;
   const bool has_source=!source_path.empty();
   double source_read_ms = 0.0;
   if (has_source) {
     const auto source_read_start = std::chrono::steady_clock::now();
-    if (!fdtdx_cuda::read_source_file_prefix(source_path,steps,source,&error) ||
+    if (!fdtdx_cuda::map_source_file_prefix(source_path,steps,source,&error) ||
         source.shape.nx!=state.shape.nx || source.shape.ny!=state.shape.ny ||
         source.shape.nz!=state.shape.nz || steps>source.steps) {
       std::fprintf(stderr,"read source failed: %s\n",error.c_str()); return 1;
@@ -257,9 +257,8 @@ int main(int argc, char** argv) {
   int device_count=0; check(cudaGetDeviceCount(&device_count),"get device count"); if(device_count<2){std::fprintf(stderr,"requires two GPUs\n");return 3;}
   const int source_z=has_source?source.source_z:-1;
   const int source_bytes=has_source?steps*3*plane*sizeof(float):0;
-  const std::vector<float> empty_source;
-  const std::vector<float>& src_e=has_source?source.source_e:empty_source;
-  const std::vector<float>& src_h=has_source?source.source_h:empty_source;
+  const float* src_e=has_source?source.source_e:nullptr;
+  const float* src_h=has_source?source.source_h:nullptr;
   // Temporal halo batching is the production default for the M-scale domain
   // path. Set FDTD_BATCH_DEPTH=1 to reproduce the original one-plane mode.
   int batch_depth = 16;
@@ -316,6 +315,7 @@ int main(int argc, char** argv) {
   std::thread setup_a([&] { allocate_part(parts[0],0,offset_a,owned_a,0,split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z,zero_e,zero_h,zero_pe,zero_ph); });
   setup_a.join(); setup_b.join();
+  if (has_source) fdtdx_cuda::release_mapped_source(source);
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
   const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();

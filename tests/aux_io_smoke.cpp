@@ -1,6 +1,7 @@
 #include "fdtdx_cuda/case_io.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -33,6 +34,7 @@ int main(int argc, char** argv) {
   if (!write_aux_files(argv[1], argv[2])) return 3;
   fdtdx_cuda::SourceData source;
   fdtdx_cuda::SourceData prefix;
+  fdtdx_cuda::MappedSourceData mapped;
   fdtdx_cuda::DetectorData detector;
   std::string error;
   if (!fdtdx_cuda::read_source_file(argv[1], source, &error)) {
@@ -42,6 +44,10 @@ int main(int argc, char** argv) {
   if (!fdtdx_cuda::read_source_file_prefix(argv[1], 2, prefix, &error)) {
     std::cerr << error << '\n';
     return 7;
+  }
+  if (!fdtdx_cuda::map_source_file_prefix(argv[1], 2, mapped, &error)) {
+    std::cerr << error << '\n';
+    return 8;
   }
   if (!fdtdx_cuda::read_detector_file(argv[2], detector, &error)) {
     std::cerr << error << '\n';
@@ -53,10 +59,16 @@ int main(int argc, char** argv) {
       prefix.source_e.size() != 72 || prefix.source_h.size() != 72 ||
       !std::equal(prefix.source_e.begin(), prefix.source_e.end(), source.source_e.begin()) ||
       !std::equal(prefix.source_h.begin(), prefix.source_h.end(), source.source_h.begin()) ||
+      mapped.steps != 2 || mapped.source_z != 1 || mapped.source_e == nullptr ||
+      mapped.source_h == nullptr ||
+      std::memcmp(mapped.source_e, source.source_e.data(), prefix.source_e.size() * sizeof(float)) != 0 ||
+      std::memcmp(mapped.source_h, source.source_h.data(), prefix.source_h.size() * sizeof(float)) != 0 ||
       detector.steps != 2 || detector.monitor_z != 2 ||
       detector.phase.size() != 4) {
+    fdtdx_cuda::release_mapped_source(mapped);
     return 6;
   }
+  fdtdx_cuda::release_mapped_source(mapped);
   std::cout << "aux_io_smoke_passed=true source_steps=" << source.steps
             << " detector_steps=" << detector.steps << '\n';
   return 0;

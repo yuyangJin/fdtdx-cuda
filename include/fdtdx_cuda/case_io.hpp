@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <iosfwd>
 #include <string>
 #include <vector>
@@ -37,6 +38,20 @@ struct SourceData {
   std::int32_t source_z = -1;
   std::vector<float> source_e;
   std::vector<float> source_h;
+};
+
+// Read-only view of a source file backed directly by an mmap mapping. The
+// mapped view avoids allocating and zero-initializing the complete logical
+// source arrays before the CUDA H2D copy. `steps` is the requested prefix
+// length, while the pointers retain the file's E/H array layout.
+struct MappedSourceData {
+  GridShape shape;
+  std::int32_t steps = 0;
+  std::int32_t source_z = -1;
+  const float* source_e = nullptr;
+  const float* source_h = nullptr;
+  void* mapping = nullptr;
+  std::size_t mapping_bytes = 0;
 };
 
 struct DetectorData {
@@ -101,6 +116,11 @@ bool read_source_file(const std::string& path, SourceData& output,
 // unused future frames for short CLI runs while preserving the file format.
 bool read_source_file_prefix(const std::string& path, std::int32_t requested_steps,
                              SourceData& output, std::string* error = nullptr);
+// Map a source file and expose only the requested prefix through read-only
+// pointers. The caller must release it with release_mapped_source.
+bool map_source_file_prefix(const std::string& path, std::int32_t requested_steps,
+                            MappedSourceData& output, std::string* error = nullptr);
+void release_mapped_source(MappedSourceData& source);
 bool read_detector_file(const std::string& path, DetectorData& output,
                         std::string* error = nullptr);
 bool write_source_file(const std::string& path, const GridShape& shape,

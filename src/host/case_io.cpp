@@ -2,10 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <ostream>
 #include <utility>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace fdtdx_cuda {
 namespace {
@@ -311,6 +317,65 @@ bool read_source_file_prefix(const std::string& path, std::int32_t requested_ste
                              SourceData& output, std::string* error) {
   if (requested_steps <= 0) return fail(error, "invalid requested source prefix");
   return read_source_file_impl(path, requested_steps, output, error);
+}
+
+bool map_source_file_prefix(const std::string& path, std::int32_t requested_steps,
+                            MappedSourceData& output, std::string* error) {
+  if (requested_steps <= 0) return fail(error, "invalid requested source prefix");
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) return fail(error, "failed to open source");
+  struct stat file_stat {};
+  if (::fstat(fd, &file_stat) != 0 || file_stat.st_size < 0) {
+    ::close(fd);
+    return fail(error, "failed to stat source");
+  }
+  constexpr std::size_t header_bytes = sizeof(GridShape) + 2 * sizeof(std::int32_t);
+  char header[header_bytes];
+  const ssize_t header_read = ::pread(fd, header, sizeof(header), 0);
+  if (header_read != static_cast<ssize_t>(sizeof(header))) {
+    ::close(fd);
+    return fail(error, "short source header");
+  }
+  MappedSourceData candidate;
+  std::memcpy(&candidate.shape, header, sizeof(candidate.shape));
+  std::memcpy(&candidate.steps, header + sizeof(candidate.shape), sizeof(candidate.steps));
+  std::memcpy(&candidate.source_z, header + sizeof(candidate.shape) + sizeof(candidate.steps),
+              sizeof(candidate.source_z));
+  const std::size_t cells = cell_count(candidate.shape);
+  if (cells == 0 || candidate.steps <= 0 || candidate.source_z < 0 ||
+      candidate.source_z >= candidate.shape.nz || requested_steps > candidate.steps) {
+    ::close(fd);
+    return fail(error, "invalid source metadata");
+  }
+  const std::uint64_t plane = static_cast<std::uint64_t>(candidate.shape.nx) *
+                              static_cast<std::uint64_t>(candidate.shape.ny);
+  const std::uint64_t frame_bytes = 3u * plane * kFloatBytes;
+  const std::uint64_t expected = header_bytes + 2u * static_cast<std::uint64_t>(candidate.steps) * frame_bytes;
+  if (expected > static_cast<std::uint64_t>(file_stat.st_size)) {
+    ::close(fd);
+    return fail(error, "short source");
+  }
+  void* mapping = ::mmap(nullptr, static_cast<std::size_t>(expected), PROT_READ,
+                         MAP_PRIVATE, fd, 0);
+  ::close(fd);
+  if (mapping == MAP_FAILED) return fail(error, "failed to map source");
+  const auto* bytes = static_cast<const unsigned char*>(mapping);
+  const std::int32_t file_steps = candidate.steps;
+  candidate.mapping = mapping;
+  candidate.mapping_bytes = static_cast<std::size_t>(expected);
+  candidate.steps = requested_steps;
+  candidate.source_e = reinterpret_cast<const float*>(bytes + header_bytes);
+  // The H array starts after the complete file E array, not after the prefix.
+  candidate.source_h = reinterpret_cast<const float*>(
+      bytes + header_bytes + static_cast<std::size_t>(file_steps) * static_cast<std::size_t>(frame_bytes));
+  output = candidate;
+  return true;
+}
+
+void release_mapped_source(MappedSourceData& source) {
+  if (source.mapping != nullptr && source.mapping_bytes != 0)
+    ::munmap(source.mapping, source.mapping_bytes);
+  source = MappedSourceData{};
 }
 
 bool read_detector_file(const std::string& path, DetectorData& output,
