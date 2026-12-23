@@ -54,6 +54,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | generic z-slab time blocking | 已验证 | bitwise 回归通过 | 约 1.35 倍，相比普通 CUDA kernel |
 | generic time-block auto selection | 当前分支 `feat#176-auto-generic-time-block` | 原始 fdtdx 16 步显式 generic reference 通过，auto 在小/大规模与默认 CUDA 逐字节一致 | 运行时仅对满足条件的大网格选择 64/32，80×80×600、4096 步 kernel 平均约 1.30 倍；一次端到端 wall time 5.31→5.63 s，因此不计端到端 speedup |
 | z-profile 初始化裁剪 | 当前分支 `feat#178-skip-zprofile-coefficients` | z-profile 与非 z-profile 回退路径均逐字节一致，generic/reference 回归通过 | 80×80×600、128 步 `device_setup_s` 约 0.1093→0.0710 s，约 35.1% 初始化加速；kernel 和端到端收益未宣称 |
+| case 文件读取 profiling | 当前分支 `feat#179-profile-case-read` | 只增加计时字段，不改变状态路径 | 80×80×600、128 步 `case_read_s` 约 0.494–0.505 s，确认读取/解析是短序列端到端的重要一次性开销 |
 | uniform source CUDA Graph | 已验证 | bitwise 回归通过 | 约 1.28--1.29 倍，主要减少 launch 开销 |
 | generic detector 并行路径 | 已验证 | detector 回归通过 | 当前约 0.91 倍，未计为加速 |
 | native M plane-layout | 已完成 | 已通过对应短序列和状态回归 | 80×80×600、16,784 步稳定 kernel 约 2.49 s |

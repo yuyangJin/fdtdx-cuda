@@ -248,12 +248,16 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   if (steps < 0) { std::fprintf(stderr, "steps must be non-negative\n"); return 1; }
   fdtdx_cuda::CaseData input_case;
   std::string input_error;
+  const auto case_read_start = std::chrono::steady_clock::now();
   if (native) {
     input_case.shape = {grid.nx, grid.ny, grid.nz};
   } else if (!fdtdx_cuda::read_case_file(positional[0], input_case, &input_error)) {
     std::fprintf(stderr, "%s\n", input_error.c_str());
     return 1;
   }
+  const double case_read_s = native ? 0.0 : std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - case_read_start).count();
+  if (!native) std::fprintf(stderr, "case_read_s %.9f\n", case_read_s);
   Header h = input_case.shape;
   int nx=h.nx, ny=h.ny, nz=h.nz;
   const long long cell_count = static_cast<long long>(nx) * ny * nz;
