@@ -1764,6 +1764,40 @@ source frame。原始 source 文件格式不变，完整请求仍读取全部数
 source 在同一 A100 节点上的 `source_read_ms` 约从 19.6 s 降到 19.2 s，低于
 稳定收益阈值，因此没有保留额外的 I/O 线程复杂度。
 
+## source 文件内存映射（分支 `feat#160`）
+
+### 原因和实现
+
+完整 M source 文件的逻辑长度约 2.5 GB，但它是稀疏文件，物理占用很小。旧的
+`read_source_file_prefix` 使用 `std::vector<float>::resize`，会先为完整逻辑
+数组做值初始化，再从文件读取数据。这个无必要的 host 清零成为完整 source
+运行的主要一次性开销。
+
+新增 `MappedSourceData` 和 `map_source_file_prefix`。它用只读 `mmap` 暴露 E/H
+数组的文件布局，双 GPU domain CLI 直接从映射区域做 H2D copy。请求 prefix 时
+仍只复制请求步数，H 数组指针按完整文件 E 区域的偏移定位。原有 vector 读取
+接口继续保留，其他 runtime 不改变。
+
+### A100 测量和精度
+
+测量使用两张 `octave` A100、80×80×600 M case、`FDTD_BATCH_DEPTH=16`。
+
+| 场景 | 旧路径 | mmap 路径 | 变化 |
+|---|---:|---:|---:|
+| 128 步 source_read_ms | 12.760 ms | 0.185 ms | -98.5% |
+| 128 步 total_ms | 1646.883 ms | 1442.615 ms | -12.4% |
+| 16,784 步 source_read_ms | 1907.216 ms | 0.188–0.588 ms | 约 -99.97% |
+| 16,784 步 total_ms | 8333.738 ms | 6379.575–6623.218 ms | 约 -20–23% |
+
+映射路径的 source H2D 约 386–496 ms，旧路径约 299 ms。映射取消了 host 清零，
+即使 H2D page fault 成本略有变化，整体仍然明显更快。128 步和完整 16,784 步
+输出分别与旧 multi-GPU 路径逐字节比较，四个状态数组均为
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。辅助 I/O smoke
+还比较了映射 prefix 和普通 source prefix 的字节内容。
+
+该优化不依赖固定网格、材料或 source 数值，只要求使用项目定义的固定二进制
+source 格式。它减少的是 host 初始化开销，GPU 时间推进 kernel 没有改变。
+
 ## 2026-12-23 domain temporal batch 深度复测
 
 在选择性 case 读取生效后，使用两张 `octave` A100 对双 GPU domain path 做了
