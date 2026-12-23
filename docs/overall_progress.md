@@ -43,6 +43,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | z 域 halo 分解原型 | 当前分支 `9b90bc8` | 双 A100、4 步、E/H 逐位一致 | 已证明通信方案正确，尚未做生产集成和正式 speedup |
 | packed halo transfer | 当前分支 `98288d0` | 逐位结果保持一致 | 将每次 halo 的 3×nx×ny 个分散 copy 改为 GPU pack + 单次 peer copy + unpack。4 步测例的 halo host 时间从 26.6--27.2 ms 降到 0.61--0.63 ms，约 43 倍。该数字只代表通信部分 |
 | 双 GPU z 域并发基准 | 探索性测试，未纳入正式 speedup | 逐位结果保持一致 | 在 8×8×16 小测例、1,000 步上，单 GPU 约 14.65 ms，当前双域约 316--318 ms。小网格下 kernel launch、pack/unpack 和同步开销远大于计算，因此该实现不能作为生产多 GPU 路径 |
+| 多 GPU temporal halo batching | 已提交 `527d399` | 16784 步 source、16784 步 no-source 和 1023 步非整批尾部均与单 GPU CUDA 逐元素一致 | 默认深度 16，每 16 步交换 17 层重叠 halo。真实 M loop 从约 3.95 s 降到约 3.11 s，总 wall time 从约 7.9 s 降到约 6.8--7.0 s |
 | plane-major z 域布局 | 当前分支 `feat#136-plane-major-domain-layout` | 双 A100、E/H 逐位一致 | 局部字段改成 `[z][x,y][component]`，halo 可直接连续传输。三次通信测量 0.152--0.156 ms，约为 packed 方案的四分之一。尚未集成生产 CLI |
 | stream/event halo 原型 | 当前分支 `feat#137-async-domain-halo` | sync/async 两种路径均逐位一致 | 使用 CUDA event 保证 halo 的生产和消费顺序。8×8×16 小测例没有稳定收益。参数化的 80×80×600、100 步测例也逐位通过，当前仍未形成稳定端到端收益 |
 | z 域通信大测例 | `DOMAIN_NX=80 DOMAIN_NY=80 DOMAIN_NZ=600 DOMAIN_STEPS=100` | sync/async 均 `array_equal` | 同步路径 halo host 计时约 3.07--3.18 ms，异步 enqueue 计时约 5.62--5.74 ms。该 host 计时不等于 GPU 实际通信时间，wall time 受作业启动和节点状态影响，因此没有据此宣称加速 |
@@ -175,6 +176,14 @@ wall time 一次复测为 7.90 秒。当前瓶颈主要是初始化和每个时�
 为 3.95 秒，总计 7.66 秒。相比此前约 3.66 秒的 setup，初始化缩短约 8--13%，
 但它只影响一次性准备阶段，长序列的端到端收益有限。两次复测的 E、H、psi_E、
 psi_H 均与单 GPU CUDA 输出逐元素一致，最大绝对误差和非零差异均为 0。
+
+提交 `527d399` 后，CLI 默认使用 `FDTD_BATCH_DEPTH=16` 的 temporal halo batching。
+每个 z 域额外保留 17 层重叠区域，每 16 步交换一次 E、H、psi_E、psi_H halo，
+再在本地推进 16 步。真实 M、16,784 步 source 测量中，setup 约 3.4 秒，loop
+约 3.11 秒，总计约 6.8--7.0 秒。相对逐步交换 halo 的 loop 约提升 1.27 倍，
+完整多 GPU CLI wall time 约提升 1.15 倍。16784 步 source、16784 步 no-source、
+1023 步尾部和 1024 步 direct original-fdtdx 矩阵均通过四类状态逐元素比较。
+设置 `FDTD_BATCH_DEPTH=1` 可以回退到逐步交换的旧路径。
 
 ## 已测试但没有纳入正式代码的方案
 

@@ -1231,3 +1231,15 @@ psi_E、psi_H 均为 `array_equal=True`，`max_abs=0`、`max_rel=0`、`nonzero=0
 source+detector 对象 API、7 步 CUDA Graph odd-tail、detector serial/fast/record
 路径也逐字节通过。该回归证明线程分组改变没有引入边界、source、CPML 或 detector
 精度差异。
+
+## #153 · temporal halo batching 精度回归
+
+提交 `527d399` 为双 GPU z 域 CLI 增加默认深度 16 的批量 halo 路径。每个域
+保留 17 层重叠区域，每 16 步交换一次 E、H、psi_E、psi_H。A100 双卡上的
+16784 步 source、16784 步 no-source 和 1023 步非整批尾部测试均与单 GPU
+CUDA 输出逐元素一致。E、H、psi_E、psi_H 均为 `array_equal=True`，
+`max_abs=0`、`max_rel=0`、`nonzero=0`。
+
+此外，`FDTD_BATCH_DEPTH=16 MULTI_GPU_STEPS="1024"`
+直接调用未修改 fdtdx 0.6.2 生成 reference，再比较双 GPU 输出，四类状态同样
+全部通过。`FDTD_BATCH_DEPTH=1` 的旧逐步 halo 路径也重新通过 1024 步回归。
