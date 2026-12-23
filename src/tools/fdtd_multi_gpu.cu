@@ -164,29 +164,40 @@ void allocate_part(Part& part, int device, int offset, int owned,
   }
 }
 
-void launch(Part& p, bool electric, int source_z, int source_step,
+void launch(Part& p, bool electric, bool sparse_psi, int source_z, int source_step,
             int nx, int ny, int nz, int source_plane) {
   check(cudaSetDevice(p.device), "set launch device");
   const int blocks = (p.plane * p.owned + 127) / 128;
-  if (electric)
-    domain_decomp::update_global_q_interleaved_z_profile<true><<<blocks,128,0,p.stream>>>(
-        p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
-  else
-    domain_decomp::update_global_q_interleaved_z_profile<false><<<blocks,128,0,p.stream>>>(
-        p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
-        source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  if (electric) {
+    if (sparse_psi)
+      domain_decomp::update_global_q_interleaved_z_profile<true, true><<<blocks,128,0,p.stream>>>(
+          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+    else
+      domain_decomp::update_global_q_interleaved_z_profile<true, false><<<blocks,128,0,p.stream>>>(
+          p.h,p.pe,p.a,p.b,p.e,p.material,p.e,p.pe,p.src_e,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  } else {
+    if (sparse_psi)
+      domain_decomp::update_global_q_interleaved_z_profile<false, true><<<blocks,128,0,p.stream>>>(
+          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+    else
+      domain_decomp::update_global_q_interleaved_z_profile<false, false><<<blocks,128,0,p.stream>>>(
+          p.e,p.ph,p.a,p.b,p.h,p.material,p.h,p.ph,p.src_h,source_z,source_step,
+          source_plane,nx,ny,nz,p.offset,p.owned,p.local_nz,kC);
+  }
   check(cudaGetLastError(), "launch field kernel");
   check(cudaEventRecord(p.ready,p.stream), "record field event");
 }
 
-void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
+void launch_both(Part& a, Part& b, bool electric, bool sparse_psi, int source_z, int source_step,
                  int nx, int ny, int nz, int source_plane) {
   // Kernel launches are asynchronous on each device stream. Enqueueing the
   // two devices sequentially avoids creating two host threads for every half
   // step while both GPUs still execute concurrently.
-  launch(a,electric,source_z,source_step,nx,ny,nz,source_plane);
-  launch(b,electric,source_z,source_step,nx,ny,nz,source_plane);
+  launch(a,electric,sparse_psi,source_z,source_step,nx,ny,nz,source_plane);
+  launch(b,electric,sparse_psi,source_z,source_step,nx,ny,nz,source_plane);
 }
 
 void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
@@ -345,6 +356,32 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "initial_zero_states=E:%s H:%s psi_E:%s psi_H:%s\n",
                zero_e ? "true" : "false", zero_h ? "true" : "false",
                zero_pe ? "true" : "false", zero_ph ? "true" : "false");
+  // Select the sparse auxiliary-state kernel only after proving at runtime
+  // that inactive x/y CPML components have a=0, b=1 and positive-zero state.
+  // Cases with arbitrary nonzero auxiliary input keep the full path.
+  const auto sparse_profile_components = [&](const float* a_values,
+                                             const float* b_values) {
+    // Components 2 and 5 are the active z-directed E/H profiles. Components
+    // 0, 1, 3 and 4 describe the x/y profiles and must remain inactive.
+    constexpr int inactive_components[] = {0, 1, 3, 4};
+    for (int comp : inactive_components) {
+      const size_t base = static_cast<size_t>(comp) * n;
+      for (int q = 0; q < n; ++q) {
+        if (a_values[base + q] != 0.0f || b_values[base + q] != 1.0f)
+          return false;
+      }
+    }
+    return true;
+  };
+  const auto sparse_profile_start = std::chrono::steady_clock::now();
+  const bool sparse_profile = sparse_profile_components(state.a, state.b);
+  const bool sparse_psi_e = zero_pe && sparse_profile;
+  const bool sparse_psi_h = zero_ph && sparse_profile;
+  const double sparse_profile_ms = std::chrono::duration<double,std::milli>(
+      std::chrono::steady_clock::now() - sparse_profile_start).count();
+  std::fprintf(stderr, "sparse_psi=E:%s H:%s profile_check_ms=%.3f\n",
+               sparse_psi_e ? "true" : "false", sparse_psi_h ? "true" : "false",
+               sparse_profile_ms);
   // CPML memory only needs a halo exchange when it can be nonzero at the
   // partition boundary. If all exchanged planes have zero CPML ``a``
   // coefficients and zero initial psi state, the update keeps psi exactly
@@ -388,13 +425,13 @@ int main(int argc, char** argv) {
   if (batch_depth == 1) {
     for(int step=0;step<steps;++step){
       const auto e_start = std::chrono::steady_clock::now();
-      launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+      launch_both(parts[0],parts[1],true,sparse_psi_e,source_z,step,nx,ny,nz,plane);
       exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
       exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
       synchronize(parts[0],parts[1]);
       e_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - e_start).count();
       const auto h_start = std::chrono::steady_clock::now();
-      launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+      launch_both(parts[0],parts[1],false,sparse_psi_h,source_z,step,nx,ny,nz,plane);
       exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
       exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
       synchronize(parts[0],parts[1]);
@@ -431,8 +468,8 @@ int main(int argc, char** argv) {
       const int local_steps = std::min(batch_depth, steps-base);
       for (int t = 0; t < local_steps; ++t) {
         const int step = base + t;
-        launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
-        launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+        launch_both(parts[0],parts[1],true,sparse_psi_e,source_z,step,nx,ny,nz,plane);
+        launch_both(parts[0],parts[1],false,sparse_psi_h,source_z,step,nx,ny,nz,plane);
       }
     }
   }
@@ -478,6 +515,6 @@ int main(int argc, char** argv) {
   const auto max_part_metric = [&](auto selector) {
     return std::max(selector(parts[0]), selector(parts[1]));
   };
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d case_read_ms=%.3f source_read_ms=%.3f material_map_ms=%.3f profile_check_ms=%.3f zero_scan_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,case_read_ms,source_read_ms,material_map_ms,profile_check_ms,zero_scan_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d sparse_psi_e=%s sparse_psi_h=%s case_read_ms=%.3f source_read_ms=%.3f material_map_ms=%.3f profile_check_ms=%.3f zero_scan_ms=%.3f sparse_profile_ms=%.3f setup_ms=%.3f slice_ms=%.3f device_alloc_ms=%.3f state_h2d_ms=%.3f coeff_h2d_ms=%.3f source_h2d_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,sparse_psi_e?"true":"false",sparse_psi_h?"true":"false",case_read_ms,source_read_ms,material_map_ms,profile_check_ms,zero_scan_ms,sparse_profile_ms,setup_ms,max_part_metric([](const Part& p){return p.slice_ms;}),max_part_metric([](const Part& p){return p.device_alloc_ms;}),max_part_metric([](const Part& p){return p.state_h2d_ms;}),max_part_metric([](const Part& p){return p.coeff_h2d_ms;}),max_part_metric([](const Part& p){return p.source_h2d_ms;}),loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }

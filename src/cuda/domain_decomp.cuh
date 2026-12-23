@@ -311,7 +311,7 @@ __global__ void update_global_q_sparse_z_profile(
 // [z][x,y][component], so one halo plane is contiguous and can be transferred
 // with one peer copy. The curl expressions intentionally match the component-
 // major global-q kernel above.
-template<bool Electric>
+template<bool Electric, bool SparsePsi = false>
 __global__ void update_global_q_interleaved_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
     const float* __restrict__ a, const float* __restrict__ b,
@@ -347,21 +347,25 @@ __global__ void update_global_q_interleaved_z_profile(
     const float dxHy = h1 - opposite[3 * qm_i + 1];
     const float dyHx = h0 - opposite[3 * qm_j + 0];
     const int profile = 2 * nz_local + lk;
-    // In the z-profile path the x/y CPML coefficients are zero, so their
-    // recurrence is psi_out = psi_in. Preserve those four auxiliary values
-    // for arbitrary nonzero initial states instead of relying on zero-init.
-    const float p0 = psi_in[6 * q + 0];
+    // When SparsePsi is selected, the caller has verified at runtime that
+    // the four x/y CPML coefficients are zero/one and the corresponding
+    // initial auxiliary state is positive zero. Their recurrence therefore
+    // remains zero and can be omitted from global-memory traffic. The full
+    // path below preserves arbitrary nonzero auxiliary input.
+    const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
     float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzHy;
     float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzHx;
-    const float p3 = psi_in[6 * q + 3];
-    const float p4 = psi_in[6 * q + 4];
-    const float p5 = psi_in[6 * q + 5];
+    const float p3 = SparsePsi ? 0.0f : psi_in[6 * q + 3];
+    const float p4 = SparsePsi ? 0.0f : psi_in[6 * q + 4];
+    const float p5 = SparsePsi ? 0.0f : psi_in[6 * q + 5];
     psi_out[6 * q + 1] = p1;
     psi_out[6 * q + 2] = p2;
-    psi_out[6 * q + 0] = p0;
-    psi_out[6 * q + 3] = p3;
-    psi_out[6 * q + 4] = p4;
-    psi_out[6 * q + 5] = p5;
+    if constexpr (!SparsePsi) {
+      psi_out[6 * q + 0] = p0;
+      psi_out[6 * q + 3] = p3;
+      psi_out[6 * q + 4] = p4;
+      psi_out[6 * q + 5] = p5;
+    }
     const float cx = (dyHz + p0) - (dzHy + p1);
     const float cy = (dzHx + p2) - (dxHz + p3);
     const float cz = (dxHy + p4) - (dyHx + p5);
@@ -383,20 +387,22 @@ __global__ void update_global_q_interleaved_z_profile(
     const float dxEy = opposite[3 * qp_i + 1] - e1;
     const float dyEx = opposite[3 * qp_j + 0] - e0;
     const int profile = 5 * nz_local + lk;
-    // See the electric update above. Components without a z-profile CPML
-    // term still have b=1 and must carry arbitrary input memory forward.
-    const float p0 = psi_in[6 * q + 0];
+    // See the electric update above. SparsePsi is valid only after the host
+    // has proved that omitted x/y auxiliary values are positive zero.
+    const float p0 = SparsePsi ? 0.0f : psi_in[6 * q + 0];
     float p1 = b[profile] * psi_in[6 * q + 1] + a[profile] * dzEy;
     float p2 = b[profile] * psi_in[6 * q + 2] + a[profile] * dzEx;
-    const float p3 = psi_in[6 * q + 3];
-    const float p4 = psi_in[6 * q + 4];
-    const float p5 = psi_in[6 * q + 5];
+    const float p3 = SparsePsi ? 0.0f : psi_in[6 * q + 3];
+    const float p4 = SparsePsi ? 0.0f : psi_in[6 * q + 4];
+    const float p5 = SparsePsi ? 0.0f : psi_in[6 * q + 5];
     psi_out[6 * q + 1] = p1;
     psi_out[6 * q + 2] = p2;
-    psi_out[6 * q + 0] = p0;
-    psi_out[6 * q + 3] = p3;
-    psi_out[6 * q + 4] = p4;
-    psi_out[6 * q + 5] = p5;
+    if constexpr (!SparsePsi) {
+      psi_out[6 * q + 0] = p0;
+      psi_out[6 * q + 3] = p3;
+      psi_out[6 * q + 4] = p4;
+      psi_out[6 * q + 5] = p5;
+    }
     const float cx = (dyEz + p0) - (dzEy + p1);
     const float cy = (dzEx + p2) - (dxEz + p3);
     const float cz = (dxEy + p4) - (dyEx + p5);
