@@ -1852,6 +1852,18 @@ depth=1 没有 temporal batching，明显增加了每步通信和同步。中、
 变化。因此没有把它计入正式 speedup。实验由 `2c6f984` 保留并由 `3408ee1`
 撤回，正式 kernel 继续使用原有通用映射。
 
+## 已撤回：domain x-y shared-memory tile（分支 `feat#161-domain-xy-tile`）
+
+该实验让每个 block 覆盖一个 8×16 x-y tile，并在 shared memory 中缓存一层横向
+halo。它保持了原有 curl 表达式和浮点顺序。11×9×15 随机非零 CPML 测例以及
+80×80×600、128 步 source 测例都与 reference 逐位一致。
+
+在双 A100、80×80×600、4096 步、无 source 上的三次稳定测量中，原路径
+`loop_ms` 为 `996.93/997.10/997.10 ms`，tile 路径为
+`1096.36/1096.55/1096.28 ms`，约慢 **10.0%**。当前全局读取路径已经能从
+L2/cache 复用部分 x-y 邻居，shared-memory 填充和同步开销超过了减少的重复
+读取，因此该方案由 `7fdc96f` 撤回，不计入正式 speedup。
+
 ## 已撤回：domain temporal batch CUDA Graph（分支 `feat#157-domain-batch-graph`）
 
 ### 实验目的

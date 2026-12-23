@@ -41,6 +41,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | domain setup 分项 profiling | 已提交 `ce527c3` | 只增加计时字段，不改变运行路径 | 证明完整 source setup 主要由 source 读取和 H2D 构成，host slicing 仅几毫秒 |
 | domain temporal batch CUDA Graph | 已撤回 `b54e4fb` | 随机非零、短 source 和完整 M source 均逐位一致 | 同步后循环时间无收益，4096 步约慢 11.9%，不计入正式加速 |
 | domain plane-grid 索引映射 | 已撤回 `3408ee1` | 小规模随机非零和 M 状态逐位一致 | 约 0.28% 差异低于噪声，不计入正式加速 |
+| domain x-y shared-memory tile | 已撤回 `7fdc96f` | 随机非零 CPML 和 M source 逐位一致 | 4096 步循环约慢 10%，shared-memory 填充/同步开销超过收益 |
 | CUDA E/H/CPML kernel | 已完成 | 随机、零场、lossy/lossless、周期边界、source、detector 测例通过 | 建立纯 CUDA 主路径 |
 | C++ source 和 detector API | 已完成 | short sequence 和 API/CLI 输出逐文件一致 | source、detector 可由 C++ 生成和消费 |
 | 多测例精度回归 | 已完成 | 逐元素 `array_equal`，通过测例的 max abs/max rel/nonzero 均为 0 | 覆盖 30 余组小中型输入和 kernel/区域级测试 |
