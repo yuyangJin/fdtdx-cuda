@@ -311,14 +311,13 @@ __global__ void update_global_q_sparse_z_profile(
 // [z][x,y][component], so one halo plane is contiguous and can be transferred
 // with one peer copy. The curl expressions intentionally match the component-
 // major global-q kernel above.
-template<bool Electric, bool DeviceSourceBase = false>
+template<bool Electric>
 __global__ void update_global_q_interleaved_z_profile(
     const float* __restrict__ opposite, const float* __restrict__ psi_in,
     const float* __restrict__ a, const float* __restrict__ b,
     const float* __restrict__ field_in, const unsigned char* __restrict__ material_id,
     float* __restrict__ field_out, float* __restrict__ psi_out,
     const float* __restrict__ source, int source_z, int source_step,
-    const int* __restrict__ source_step_base,
     int source_plane, int nx, int ny, int nz_global, int domain_offset,
     int owned, int nz_local, float c) {
   const int plane = nx * ny;
@@ -371,10 +370,9 @@ __global__ void update_global_q_interleaved_z_profile(
     field_out[3 * q + 1] = field_in[3 * q + 1] + (c * cy) * ie;
     field_out[3 * q + 2] = field_in[3 * q + 2] + (c * cz) * ie;
     if (source != nullptr && gk == source_z) {
-      const int actual_step = DeviceSourceBase ? (*source_step_base + source_step) : source_step;
-      field_out[3 * q + 0] += source[(actual_step * 3 + 0) * source_plane + p];
-      field_out[3 * q + 1] += source[(actual_step * 3 + 1) * source_plane + p];
-      field_out[3 * q + 2] += source[(actual_step * 3 + 2) * source_plane + p];
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
     }
   } else {
     const float e0 = opposite[3 * q + 0], e1 = opposite[3 * q + 1], e2 = opposite[3 * q + 2];
@@ -406,10 +404,9 @@ __global__ void update_global_q_interleaved_z_profile(
     field_out[3 * q + 1] = field_in[3 * q + 1] - c * cy;
     field_out[3 * q + 2] = field_in[3 * q + 2] - c * cz;
     if (source != nullptr && gk == source_z) {
-      const int actual_step = DeviceSourceBase ? (*source_step_base + source_step) : source_step;
-      field_out[3 * q + 0] += source[(actual_step * 3 + 0) * source_plane + p];
-      field_out[3 * q + 1] += source[(actual_step * 3 + 1) * source_plane + p];
-      field_out[3 * q + 2] += source[(actual_step * 3 + 2) * source_plane + p];
+      field_out[3 * q + 0] += source[(source_step * 3 + 0) * source_plane + p];
+      field_out[3 * q + 1] += source[(source_step * 3 + 1) * source_plane + p];
+      field_out[3 * q + 2] += source[(source_step * 3 + 2) * source_plane + p];
     }
   }
 }
