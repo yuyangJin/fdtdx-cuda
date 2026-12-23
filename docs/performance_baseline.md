@@ -2291,3 +2291,13 @@ reader 的 `case_read_s` 为 0.494–0.507 s，mmap reader 为 0.514–0.517 s�
 状态逐字节一致，但 mmap 版本没有降低读取时间，反而略慢，因此没有进入正式
 代码和默认路径。后续 case I/O 优化需要减少实际数组解析/复制，单纯把
 `ifstream` 换成 mmap 不计入性能收益。
+
+## 已回退：z-profile 选择性 case reader 原型（#181）
+
+进一步尝试只保留 E/H/psi、`a/b` 和 `inv_eps`，用分块 scratch buffer 验证并跳过
+`invk`、`inv_mu`、`sigma_e`、`sigma_h` 的 vector 分配。该方案在 z-profile M
+case 上仍需额外扫描 `a/b` 和材料数组确认 separability，A100、80×80×600、128
+步的 `case_read_s` 为 `0.521–0.556 s`，高于原 reader 的 `0.494–0.507 s`。
+原型输出可以保持逐字节一致，但读取收益不足且非 profile 输入还可能触发二次
+完整读取，因此已回退。后续需要从文件格式或上游生成阶段提供可验证的 profile
+元数据，才能避免重复扫描。
