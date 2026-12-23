@@ -21,6 +21,7 @@ else
 fi
 MEDIUM_CASE="${FDTD_AUTO_MEDIUM_CASE:-${ROOT}/build/case156_medium_zero.bin}"
 LARGE_CASE="${FDTD_AUTO_LARGE_CASE:-/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_full_case.bin}"
+LARGE_SOURCE="${FDTD_AUTO_LARGE_SOURCE:-/home/jinyuyang/PACMAN_PROJECT/thuscc/HOLO/profiling/fdtd_M_orig128_source.bin}"
 STEPS="${FDTD_AUTO_STEPS:-128}"
 WORK="${ROOT}/build/generic-time-block-auto-test.$$"
 mkdir -p "${WORK}"
@@ -50,3 +51,7 @@ run_case large "${LARGE_CASE}" "selected width=64 depth=40"
 
 # A dense initial psi state must keep the dense reference kernel.
 run_case large_dense "${LARGE_CASE}" "fallback reason=runtime_conditions" --dense-psi
+
+if [[ -f "${LARGE_SOURCE}" ]]; then
+  run_case large_uniform_source "${LARGE_CASE}" "selected width=64 depth=40" "${LARGE_SOURCE}"
+fi

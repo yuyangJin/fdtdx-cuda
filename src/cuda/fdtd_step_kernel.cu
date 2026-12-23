@@ -32,6 +32,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
   bool warp_z_neighbors = true;
   int generic_time_block_width = 0, generic_time_block_depth = 0;
   bool generic_time_block_auto = false;
+  const auto generic_time_block_requested = [&]() {
+    return generic_time_block_width || generic_time_block_auto;
+  };
   std::string checkpoint_prefix;
   std::string trace_output;
   int trace_i = -1, trace_j = -1, trace_k = -1;
@@ -468,7 +471,7 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     std::fprintf(stderr, "--generic-time-block does not yet support --gaussian-plane\n");
     return 1;
   }
-  if (generic_time_block_width && positional.size() >= 4) {
+  if (generic_time_block_requested() && positional.size() >= 4) {
     if (src_e.size() < static_cast<size_t>(steps) * 3 * plane ||
         src_h.size() < static_cast<size_t>(steps) * 3 * plane) {
       std::fprintf(stderr, "--generic-time-block source size is invalid\n");
@@ -491,11 +494,18 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
       }
     }
     if (!generic_uniform_source) {
-      std::fprintf(stderr, "--generic-time-block requires a uniform plane source\n");
-      return 1;
+      if (generic_time_block_auto) {
+        generic_time_block_auto = false;
+        generic_time_block_width = 0;
+        generic_time_block_depth = 0;
+        std::fprintf(stderr, "generic_time_block=auto fallback reason=nonuniform_source\n");
+      } else {
+        std::fprintf(stderr, "--generic-time-block requires a uniform plane source\n");
+        return 1;
+      }
     }
   }
-  if (generic_time_block_width &&
+  if (generic_time_block_requested() &&
       (!checkpoint_prefix.empty() || trace_enabled)) {
     std::fprintf(stderr, "--generic-time-block currently supports no checkpoint or trace output\n");
     return 1;
@@ -555,8 +565,9 @@ static int simulate(int argc, const char* const* argv, fdtdx_cuda::Spectrum* spe
     // runtime-verifiable properties, so small grids, non-separable profiles,
     // nonzero CPML history, and observable side effects keep the reference
     // kernel without requiring an input-specific special case.
+    const bool source_supported = src_e.empty() || generic_uniform_source;
     const bool auto_supported = !native && z_profile && sparse_psi &&
-                                !gaussian && src_e.empty() && !have_detector &&
+                                !gaussian && source_supported && !have_detector &&
                                 checkpoint_prefix.empty() && !trace_enabled &&
                                 // Four temporal batches amortize graph setup and
                                 // the serial slab traversal on short runs.

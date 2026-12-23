@@ -2313,3 +2313,27 @@ case 上仍需额外扫描 `a/b` 和材料数组确认 separability，A100、80�
 (depth40) 的三次测量为 0.8473、0.8308、0.8625 s，平均约 0.847 s，约 **1.31
 倍 kernel 加速**。该差异仍属于 kernel 层，未计为端到端加速。40×40×100
 测例继续回退，A100 自动选择测试和逐字节比较通过。
+
+## #183 · 均匀平面 source 的自动时间分块
+
+#176/#182 的 auto 路径原先只接受 propagation-only。#183 利用已有的均匀平面
+source 检查，在运行时确认每个时间步的三个 source 分量在整个 x-y 平面相同后，
+允许自动选择 `width=64, depth=40`。source 的时间索引仍通过 device batch base
+读取，未改变 source 注入位置或浮点表达式顺序。detector、checkpoint、trace、
+Gaussian source 和非均匀 source 仍回退普通 kernel。
+
+### 验证
+
+- `80×80×600`、128 步均匀 source：auto 与默认 CUDA 输出逐字节一致。
+- 同一输入的 16 步结果与未修改原始 fdtdx CUDA reference 对比，E/H/psi_E/psi_H
+  均 `array_equal=True`，最大绝对误差、最大相对误差和差异元素数均为 0。
+- 人为修改 source 平面内一个点后，auto 打印
+  `generic_time_block=auto fallback reason=nonuniform_source`，普通路径成功运行。
+- auto 测试脚本现在覆盖无 source、均匀 source、中规模回退和 dense-psi 回退。
+
+### 性能边界
+
+在 `80×80×600`、4096 步、A100 上，均匀 source 的普通 kernel 约 1.116 s，
+auto generic 约 0.870 s，约 **1.28 倍 kernel 加速**。一次端到端 wall time
+分别约 7.71 s 和 8.37 s，source 文件读取和初始化波动抵消了 kernel 收益，因此
+不宣称端到端加速。
