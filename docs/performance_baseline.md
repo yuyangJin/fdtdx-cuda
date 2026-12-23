@@ -2282,3 +2282,12 @@ CUDA 分配、H2D、kernel 或输出。
 传播 kernel，case 读取是短序列端到端的重要一次性开销。当前 profiling 只增加
 计时字段，没有改变读取语义。后续 mmap 或选择性读取必须继续保证非 z-profile
 输入回退到完整 reader，并以未修改原始 fdtdx 为精度基准。
+
+## 已回退：完整 case mmap reader 原型（#180）
+
+为降低 `case_read_s`，曾实现显式 `--mmap-case`，通过一次只读 mmap 后把 11 个
+数组复制到 `CaseData`。在同一 A100、同一 `80×80×600` M case、128 步上，现有
+reader 的 `case_read_s` 为 0.494–0.507 s，mmap reader 为 0.514–0.517 s。输出
+状态逐字节一致，但 mmap 版本没有降低读取时间，反而略慢，因此没有进入正式
+代码和默认路径。后续 case I/O 优化需要减少实际数组解析/复制，单纯把
+`ifstream` 换成 mmap 不计入性能收益。
