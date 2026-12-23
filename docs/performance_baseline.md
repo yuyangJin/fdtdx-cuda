@@ -1848,6 +1848,20 @@ mapped case 之后，进一步拆分并优化 domain CLI 的 host 初始化检�
 case，以及 M source 128 步均与旧路径逐位一致。该改动只影响 host 初始化，
 不改变 CUDA 更新算术。
 
+## 稀疏 case 的零状态检测（分支 `feat#165-sparse-zero-detection`）
+
+mapped case 建立时现在使用 Linux `SEEK_DATA/SEEK_HOLE` 检查 E、H、`psi_E` 和
+`psi_H` 对应的文件区间。只有确认整个区间是文件 hole，才直接判定为正零并跳过
+数组扫描。普通文件、extent 查询不支持的文件系统、以及包含实际数据块的区间
+仍然执行完整的逐元素正零检查。负零和显式写入的零不会被误判为 hole。
+
+在 M case、80×80×600、双 A100、128 步无 source 的测量中，`zero_scan_ms` 从
+`73.372 ms` 降到 `15.438 ms`，`setup_ms` 从 `690.465 ms` 降到
+`647.238 ms`。完整 16,784 步 source 的三次测量中，零扫描稳定为
+`15.4 ms`，端到端为 `5.93–6.12 s`。11×9×15 随机非零、16-material 普通
+case 和 M source 都通过逐位状态比较。该优化只利用运行时确认的 sparse-file
+属性，不依赖固定网格或固定场值。
+
 ## 2026-12-23 domain temporal batch 深度复测
 
 在选择性 case 读取生效后，使用两张 `octave` A100 对双 GPU domain path 做了

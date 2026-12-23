@@ -39,6 +39,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | source 文件 mmap | 已提交 `28716bd` | 128 步和 16,784 步 source 输出与旧路径四个状态数组逐字节一致 | source host 初始化从约 1.9 s 降到亚毫秒，完整 M 端到端约降低 20--23% |
 | domain case 文件 mmap | 已提交 `c32619e` | 映射数组与完整 case reader 逐字节一致，domain 输出保持 bitwise 一致 | `case_read_ms` 约 500 ms 降到 0.1 ms，完整 M 稳定端到端约 6.02--6.04 s |
 | domain 初始化检查优化 | 已提交 `ded2af6` | 11×9×15、16-material 中规模和 M source 均逐位一致 | profile 检查约 120→22 ms，材料映射约 48→24 ms，完整 M 约 5.95--6.12 s |
+| 稀疏 case 零状态检测 | 已提交 `6fd37bd` | sparse M、普通非稀疏 16-material 和随机非零 case 均逐位一致 | M 零扫描约 73→15 ms，普通文件自动回退完整扫描 |
 | domain case 选择性读取 | 已提交 `8f1ce03` | 双 GPU domain CLI 只读取实际使用的场、CPML、profile 和 `inv_eps`，小/中/大规模输出与旧路径逐字节一致，并与单 GPU reference 逐元素一致 | case 读取约降低 31--95%，128 步 M 端到端约降低 9%，16,784 步 M 端到端约降低 2.6% |
 | domain setup 分项 profiling | 已提交 `ce527c3` | 只增加计时字段，不改变运行路径 | 证明完整 source setup 主要由 source 读取和 H2D 构成，host slicing 仅几毫秒 |
 | domain temporal batch CUDA Graph | 已撤回 `b54e4fb` | 随机非零、短 source 和完整 M source 均逐位一致 | 同步后循环时间无收益，4096 步约慢 11.9%，不计入正式加速 |
