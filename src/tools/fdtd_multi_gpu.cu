@@ -24,6 +24,7 @@ void check(cudaError_t e, const char* what) {
 
 struct Part {
   int device = -1, offset = 0, owned = 0, local_nz = 0, plane = 0;
+  int core_offset = 0, core_owned = 0, halo = 0;
   float *e = nullptr, *h = nullptr, *pe = nullptr, *ph = nullptr;
   float *a = nullptr, *b = nullptr, *src_e = nullptr, *src_h = nullptr;
   unsigned char* material = nullptr;
@@ -86,6 +87,7 @@ std::vector<unsigned char> local_material(const std::vector<unsigned char>& full
 }
 
 void allocate_part(Part& part, int device, int offset, int owned,
+                   int core_offset, int core_owned, int halo,
                    const fdtdx_cuda::CaseData& state,
                    const std::vector<unsigned char>& material,
                    const std::vector<float>& materials,
@@ -94,6 +96,7 @@ void allocate_part(Part& part, int device, int offset, int owned,
   const int nx = state.shape.nx, ny = state.shape.ny, nz = state.shape.nz;
   const int plane = nx * ny;
   part.device = device; part.offset = offset; part.owned = owned;
+  part.core_offset = core_offset; part.core_owned = core_owned; part.halo = halo;
   part.local_nz = owned + 2; part.plane = plane;
   const auto e = local_field(state.E, plane, nz, offset, owned);
   const auto h = local_field(state.H, plane, nz, offset, owned);
@@ -158,13 +161,13 @@ void launch_both(Part& a, Part& b, bool electric, int source_z, int source_step,
 }
 
 void exchange_async(Part& from, Part& to, float* from_field, float* to_field,
-                    int from_k, int to_k) {
+                    int from_k, int to_k, int components = 3, int count = 1) {
   check(cudaSetDevice(to.device), "set halo destination");
   check(cudaStreamWaitEvent(to.stream,from.ready,0), "wait field event");
-  const size_t offset_from = static_cast<size_t>(3 * from_k * from.plane);
-  const size_t offset_to = static_cast<size_t>(3 * to_k * to.plane);
+  const size_t offset_from = static_cast<size_t>(components * from_k * from.plane);
+  const size_t offset_to = static_cast<size_t>(components * to_k * to.plane);
   check(cudaMemcpyPeerAsync(to_field+offset_to,to.device,from_field+offset_from,
-                            from.device,static_cast<size_t>(3*from.plane)*sizeof(float),to.stream),
+                            from.device,static_cast<size_t>(components*count*from.plane)*sizeof(float),to.stream),
         "copy halo");
 }
 
@@ -219,28 +222,79 @@ int main(int argc, char** argv) {
   const std::vector<float> empty_source;
   const std::vector<float>& src_e=has_source?source.source_e:empty_source;
   const std::vector<float>& src_h=has_source?source.source_h:empty_source;
-  const int split=nz/2; Part parts[2];
-  std::thread setup_a([&] { allocate_part(parts[0],0,0,split,state,material,materials,src_e,src_h,source_bytes,source_z); });
-  std::thread setup_b([&] { allocate_part(parts[1],1,split,nz-split,state,material,materials,src_e,src_h,source_bytes,source_z); });
+  // Temporal halo batching is the production default for the M-scale domain
+  // path. Set FDTD_BATCH_DEPTH=1 to reproduce the original one-plane mode.
+  int batch_depth = 16;
+  if (const char* value = std::getenv("FDTD_BATCH_DEPTH")) {
+    batch_depth = std::atoi(value);
+    if (batch_depth < 1 || batch_depth > 128) batch_depth = 16;
+  }
+  const int split=nz/2;
+  const int halo = batch_depth > 1 ? batch_depth + 1 : 0;
+  if (halo > 0 && (split <= halo || nz - split <= halo)) {
+    std::fprintf(stderr,"batch halo is too wide for z split, using depth=1\n");
+    batch_depth = 1;
+  }
+  const int effective_halo = batch_depth > 1 ? batch_depth + 1 : 0;
+  Part parts[2];
+  const int offset_a = 0, owned_a = split + effective_halo;
+  const int offset_b = split - effective_halo, owned_b = nz - offset_b;
+  std::thread setup_a([&] { allocate_part(parts[0],0,offset_a,owned_a,0,split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z); });
+  std::thread setup_b([&] { allocate_part(parts[1],1,offset_b,owned_b,split,nz-split,effective_halo,state,material,materials,src_e,src_h,source_bytes,source_z); });
   setup_a.join(); setup_b.join();
   check(cudaSetDevice(0),"enable peer 0"); auto p0=cudaDeviceEnablePeerAccess(1,0); if(p0!=cudaSuccess&&p0!=cudaErrorPeerAccessAlreadyEnabled)check(p0,"peer 0");
   check(cudaSetDevice(1),"enable peer 1"); auto p1=cudaDeviceEnablePeerAccess(0,0); if(p1!=cudaSuccess&&p1!=cudaErrorPeerAccessAlreadyEnabled)check(p1,"peer 1");
   const double setup_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   double e_stage_ms = 0.0, h_stage_ms = 0.0;
   const auto loop_start = std::chrono::steady_clock::now();
-  for(int step=0;step<steps;++step){
-    const auto e_start = std::chrono::steady_clock::now();
-    launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
-    exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
-    exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
-    synchronize(parts[0],parts[1]);
-    e_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - e_start).count();
-    const auto h_start = std::chrono::steady_clock::now();
-    launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
-    exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
-    exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
-    synchronize(parts[0],parts[1]);
-    h_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - h_start).count();
+  if (batch_depth == 1) {
+    for(int step=0;step<steps;++step){
+      const auto e_start = std::chrono::steady_clock::now();
+      launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+      exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,split,0);
+      exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,1,parts[0].local_nz-1);
+      synchronize(parts[0],parts[1]);
+      e_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - e_start).count();
+      const auto h_start = std::chrono::steady_clock::now();
+      launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+      exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,split,0);
+      exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,1,parts[0].local_nz-1);
+      synchronize(parts[0],parts[1]);
+      h_stage_ms += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - h_start).count();
+    }
+  } else {
+    // Prototype temporal batching. Each partition contains batch_depth+1
+    // overlap planes. The owner exchanges those planes once per batch, then
+    // advances the owned region and overlap locally for batch_depth steps.
+    const int count = effective_halo;
+    for (int base = 0; base < steps; base += batch_depth) {
+      if (base > 0) {
+        const int a_upper = 1 + parts[0].core_owned;
+        const int b_lower = 1;
+        exchange_async(parts[0],parts[1],parts[0].e,parts[1].e,
+                       a_upper-count,b_lower,3,count);
+        exchange_async(parts[1],parts[0],parts[1].e,parts[0].e,
+                       1+effective_halo, a_upper,3,count);
+        exchange_async(parts[0],parts[1],parts[0].pe,parts[1].pe,
+                       a_upper-count,b_lower,6,count);
+        exchange_async(parts[1],parts[0],parts[1].pe,parts[0].pe,
+                       1+effective_halo, a_upper,6,count);
+        exchange_async(parts[0],parts[1],parts[0].h,parts[1].h,
+                       a_upper-count,b_lower,3,count);
+        exchange_async(parts[1],parts[0],parts[1].h,parts[0].h,
+                       1+effective_halo, a_upper,3,count);
+        exchange_async(parts[0],parts[1],parts[0].ph,parts[1].ph,
+                       a_upper-count,b_lower,6,count);
+        exchange_async(parts[1],parts[0],parts[1].ph,parts[0].ph,
+                       1+effective_halo, a_upper,6,count);
+      }
+      const int local_steps = std::min(batch_depth, steps-base);
+      for (int t = 0; t < local_steps; ++t) {
+        const int step = base + t;
+        launch_both(parts[0],parts[1],true,source_z,step,nx,ny,nz,plane);
+        launch_both(parts[0],parts[1],false,source_z,step,nx,ny,nz,plane);
+      }
+    }
   }
   const double loop_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - loop_start).count();
   fdtdx_cuda::CaseData output; output.shape=state.shape; output.E.resize(3*n); output.H.resize(3*n); output.psi_E.resize(6*n); output.psi_H.resize(6*n);
@@ -251,9 +305,9 @@ int main(int argc, char** argv) {
   check(cudaMalloc(&full_pe, static_cast<size_t>(6*n)*sizeof(float)), "alloc gathered psi E");
   check(cudaMalloc(&full_ph, static_cast<size_t>(6*n)*sizeof(float)), "alloc gathered psi H");
   auto gather_to_gpu0=[&](const Part& p, const float* local, float* full, int components) {
-    const size_t bytes=static_cast<size_t>(components*p.plane*p.owned)*sizeof(float);
-    const size_t local_offset=static_cast<size_t>(components*p.plane);
-    const size_t full_offset=static_cast<size_t>(components*p.plane*p.offset);
+    const size_t bytes=static_cast<size_t>(components*p.plane*p.core_owned)*sizeof(float);
+    const size_t local_offset=static_cast<size_t>(components*p.plane*(p.core_offset-p.offset+1));
+    const size_t full_offset=static_cast<size_t>(components*p.plane*p.core_offset);
     if (p.device == 0) check(cudaMemcpy(full+full_offset,local+local_offset,bytes,cudaMemcpyDeviceToDevice),"copy local gather");
     else check(cudaMemcpyPeer(full+full_offset,0,local+local_offset,p.device,bytes),"peer gather");
   };
@@ -281,6 +335,6 @@ int main(int argc, char** argv) {
   const double output_start_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
   if(!fdtdx_cuda::write_state_file(output_path,output.shape,output,&error)){std::fprintf(stderr,"write state failed: %s\n",error.c_str());return 1;}
   const double total_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - program_start).count();
-  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
+  std::printf("fdtd_multi_gpu_completed=true steps=%d grid=%dx%dx%d source=%s batch_depth=%d setup_ms=%.3f loop_ms=%.3f output_prepare_ms=%.3f output_write_ms=%.3f total_ms=%.3f E_stage_ms=%.3f H_stage_ms=%.3f\n",steps,nx,ny,nz,has_source?"true":"false",batch_depth,setup_ms,loop_ms,output_start_ms-setup_ms-loop_ms,total_ms-output_start_ms,total_ms,e_stage_ms,h_stage_ms);
   destroy(parts[0]); destroy(parts[1]); return 0;
 }
