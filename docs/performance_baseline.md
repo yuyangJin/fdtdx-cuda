@@ -59,6 +59,53 @@ z 方向需要递推的两个 `psi` 分量，并在每个单元只对 `a,b` 不�
 - 当前硬件计数器仍受 `ERR_NVGPUCTRPERM` 限制，性能结论来自 CUDA/host event
   计时和同场景重复测量。
 
+## domain sparse-psi 内部区间 profile 读取裁剪（分支 `feat#175-domain-interior-sparse`）
+
+### 优化内容和适用条件
+
+`SparsePsi` 已经在运行时证明 x/y auxiliary 为正零。对 z 向两个 auxiliary，
+原 kernel 仍然在每个 cell 读取 `a[k]` 和 `b[k]`，判断当前 z 平面是否位于
+CPML 区域。对于连续的内部区间，运行时可以进一步证明两个 z 向 profile 都是
+精确的 `a=0,b=1`，并且初始 psi 为正零。新增代码在 host 端为每个 GPU 找到
+最长的这类局部区间，kernel 在该区间跳过 profile 读取和 psi 写回，同时保持
+原 curl 和场更新的运算顺序。CPML 边界和其它不满足条件的 z 平面继续走原
+SparsePsi 逻辑。
+
+这个判断依赖输入状态和 profile 的运行时位模式，不能针对固定坐标或固定网格
+写死。dense-psi、随机非零 auxiliary、非连续 active profile 会自动保留原
+路径的算术。
+
+### 精度验证
+
+在 `octave` 双 A100、`nvcc -O3 --fmad=false -arch=sm_80` 下验证：
+
+- 11×9×15 随机非零 E/H/psi，4 步
+- 40×40×100 非零 CPML auxiliary，16 步
+- 80×80×600 sparse-psi，16 步
+- 80×80×600 sparse-psi 加 source，16 步
+- 80×80×600 在分区边界人为加入 CPML 系数，64 步，强制启用 psi halo
+
+所有测例都与 dense-psi CUDA reference 逐字节一致。最后一个合成边界测例还
+同时与未修改的旧 domain binary 比较，四个数组均为
+`array_equal=True`、`max_abs=0`、`max_rel=0`、`nonzero=0`。另用原始 fdtdx
+reference 生成器验证了 80×80×600、带 source、2 步结果，四个数组同样逐字节
+一致。
+
+### 性能结果
+
+以下是相同输入、两张 A100、相同编译选项和 `loop_ms` 口径下的三次测量。输出
+写入 `/dev/null`，只比较时间推进循环：
+
+| 规模和路径 | baseline loop_ms | 内部区间裁剪 loop_ms | 变化 |
+|---|---:|---:|---:|
+| 80×80×600，16,784 步，batch depth 16 | 2898.156 / 2885.128 / 2885.693 | 2874.404 / 2874.574 / 2874.473 | 快约 0.5% |
+| 80×80×600，4096 步，逐步 halo | 969.110 / 953.816 / 953.543 | 951.318 / 950.612 / 951.835 | 快约 0.8% |
+| 40×40×100，1024 步，dense psi | 24.473 / 24.403 / 24.424 | 24.341 / 24.322 / 24.448 | 差异低于噪声 |
+
+该优化减少的是 sparse-psi profile 访存，主 E/H curl 的全局访存仍然存在，因而
+收益有限。它已通过跨规模和边界条件验证，适合作为正式的条件路径，但不能把
+0.5–0.8% 的 domain loop 改善外推为端到端或单 GPU 加速。
+
 ## domain kernel threads/block 跨规模 sweep
 
 为避免把线程块大小针对单一 M 输入硬编码，使用同一份 kernel 编译了 64、128、256
