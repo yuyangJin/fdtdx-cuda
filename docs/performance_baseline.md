@@ -76,6 +76,14 @@ z 方向需要递推的两个 `psi` 分量，并在每个单元只对 `a,b` 不�
 为了单个中规模输入引入特化分支。后续若改变数据布局或寄存器占用，需要重新做
 同样的跨规模比较。
 
+## 已撤回：稀疏 `psi` 版本的 x-y shared-memory tile
+
+在 `SparsePsi` kernel 上重新测试了 8×16 x-y tile。M 规模 128 步与 dense-psi
+reference 逐字节一致，说明 shared-memory 读取本身可以保持精度。但在 80×80×600、
+4096 步、双 A100、`FDTD_BATCH_DEPTH=16` 下，普通路径 loop 为
+639.350--650.398 ms，tile 路径为 743.370--743.543 ms，约慢 16%。tile 填充、
+边界索引和同步开销超过了 x/y 邻居读取复用收益，因此该实验没有进入正式分支。
+
 ## 选择性读取双 GPU case 文件（分支 `feat#156-selective-domain-case-read`）
 
 ### 动机和适用范围
