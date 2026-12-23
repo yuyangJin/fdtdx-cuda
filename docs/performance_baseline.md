@@ -1823,6 +1823,31 @@ domain 初始化代码提供只读数组指针。局部 z 域切片逻辑不变�
 128 步和 16,784 步 domain 输出也与旧路径四个状态数组逐字节一致。该优化只
 改变 host 输入访问方式，不改变任何 CUDA 更新表达式或数据格式。
 
+## domain 初始化检查优化（分支 `feat#164-domain-setup-breakdown`）
+
+mapped case 之后，进一步拆分并优化 domain CLI 的 host 初始化检查。
+
+- z-profile 可分离性检查先按整段 profile 做 `memcmp`，只有字节不同时才回退到
+  原来的逐元素比较，因此保留了负零等特殊值的比较语义。
+- E、H、`psi_E`、`psi_H` 的正零扫描使用四个独立 host 线程并行执行。
+- 材料 ID 映射对少量材料使用小型线性表，材料数超过阈值后切换到原来的
+  `unordered_map`，保持首次出现顺序和材料 ID 不变。
+
+在 M case、双 A100、128 步无 source 的 profiling 中：
+
+| 阶段 | 优化前 | 优化后 |
+|---|---:|---:|
+| material_map_ms | 48.446 ms | 25.215 ms |
+| profile_check_ms | 119.961 ms | 22.047 ms |
+| zero_scan_ms | 87.927 ms | 73.372 ms |
+| setup_ms | 825.346 ms | 690.465 ms |
+
+完整 M source 的三次测量中，优化后 `material_map_ms` 为 24.4–25.0 ms，
+`profile_check_ms` 为 21.5–21.9 ms，`zero_scan_ms` 为 71.4–75.4 ms，端到端
+时间为 5.95–6.12 s。11×9×15 随机非零 CPML、16-material 的 40×40×100
+case，以及 M source 128 步均与旧路径逐位一致。该改动只影响 host 初始化，
+不改变 CUDA 更新算术。
+
 ## 2026-12-23 domain temporal batch 深度复测
 
 在选择性 case 读取生效后，使用两张 `octave` A100 对双 GPU domain path 做了
