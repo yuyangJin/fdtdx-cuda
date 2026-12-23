@@ -37,6 +37,7 @@ ghost plane，完成 E 半步后交换 E halo，完成 H 半步后交换 H halo�
 | multi-GPU CLI 构建入口 | 已提交 `8cfc488` | Makefile 与 CMake 均可构建 `fdtd_multi_gpu`，纯 CUDA runtime 检查通过 | 补齐独立多 GPU 入口的可复现构建链路 |
 | source prefix 读取 | 当前提交 | 短运行只读取请求的 source 时间片，2 步 M source 与旧路径逐位一致 | 2 步 source 读取约 19.6 s 降至 3.7 ms，完整长序列无收益声明 |
 | source 文件 mmap | 已提交 `28716bd` | 128 步和 16,784 步 source 输出与旧路径四个状态数组逐字节一致 | source host 初始化从约 1.9 s 降到亚毫秒，完整 M 端到端约降低 20--23% |
+| domain case 文件 mmap | 已提交 `c32619e` | 映射数组与完整 case reader 逐字节一致，domain 输出保持 bitwise 一致 | `case_read_ms` 约 500 ms 降到 0.1 ms，完整 M 稳定端到端约 6.02--6.04 s |
 | domain case 选择性读取 | 已提交 `8f1ce03` | 双 GPU domain CLI 只读取实际使用的场、CPML、profile 和 `inv_eps`，小/中/大规模输出与旧路径逐字节一致，并与单 GPU reference 逐元素一致 | case 读取约降低 31--95%，128 步 M 端到端约降低 9%，16,784 步 M 端到端约降低 2.6% |
 | domain setup 分项 profiling | 已提交 `ce527c3` | 只增加计时字段，不改变运行路径 | 证明完整 source setup 主要由 source 读取和 H2D 构成，host slicing 仅几毫秒 |
 | domain temporal batch CUDA Graph | 已撤回 `b54e4fb` | 随机非零、短 source 和完整 M source 均逐位一致 | 同步后循环时间无收益，4096 步约慢 11.9%，不计入正式加速 |

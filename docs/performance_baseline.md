@@ -1798,6 +1798,31 @@ source 在同一 A100 节点上的 `source_read_ms` 约从 19.6 s 降到 19.2 s�
 该优化不依赖固定网格、材料或 source 数值，只要求使用项目定义的固定二进制
 source 格式。它减少的是 host 初始化开销，GPU 时间推进 kernel 没有改变。
 
+## case 文件内存映射（分支 `feat#163-mmap-domain-case`）
+
+### 实现
+
+双 GPU domain CLI 原来通过 `read_case_file_domain` 把使用的 case 数组读取到
+`std::vector<float>`。新增 `MappedDomainCaseData`，直接映射固定 case 文件并向
+domain 初始化代码提供只读数组指针。局部 z 域切片逻辑不变，未使用的 case 数组
+仍然不会进入 host allocation。完整文件长度会先验证，截断文件仍然报错。
+
+### 结果
+
+在两张 `octave` A100、80×80×600、16,784 步、完整 source 上，映射 case 的
+`case_read_ms` 为 `0.078–0.612 ms`，原路径为约 `490–530 ms`。稳定轮次的
+端到端时间如下：
+
+| 路径 | case_read_ms | setup_ms | total_ms |
+|---|---:|---:|---:|
+| 原始 domain reader | 506.324 | 3660.483 | 8525.113 |
+| source mmap | 约 360 | 约 1500 | 约 6379–6623 |
+| source + case mmap | 0.078 | 1193.015–1208.841 | 6024.045–6042.155 |
+
+映射 case 的 `E/H/psi_E/psi_H/a/b/inv_eps` 与完整 reader 逐字节比较通过。
+128 步和 16,784 步 domain 输出也与旧路径四个状态数组逐字节一致。该优化只
+改变 host 输入访问方式，不改变任何 CUDA 更新表达式或数据格式。
+
 ## 2026-12-23 domain temporal batch 深度复测
 
 在选择性 case 读取生效后，使用两张 `octave` A100 对双 GPU domain path 做了
